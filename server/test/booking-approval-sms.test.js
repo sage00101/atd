@@ -112,7 +112,7 @@ test('accepting a request sends the approval SMS only to the customer and report
     assert.equal(customer.message, [
         'A10tion To Detail: Booking Request Approved!',
         'Date/Time: 20.11.2026 at 10:30',
-        'Please complete your booking using the link in your email.',
+        'Please complete your booking using the link in your email, or WhatsApp.',
     ].join('\n'));
     assert.ok(customer.message.length <= 160);
 

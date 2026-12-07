@@ -86,7 +86,7 @@ export default async function handler(req, res) {
                 ? await getBookingRequestByStatusToken(statusToken)
                 : await getBookingRequestByContinuationToken(continuationToken);
             if (!request) {
-                res.status(404).json({ message: 'This booking status link is invalid or has expired.' });
+                res.status(404).json({ message: 'This booking link is invalid or has expired. Please submit a new booking request on the website to choose a new date and time.' });
                 return;
             }
             const visible = getPublicBookingRequest(request, false);

@@ -107,7 +107,7 @@ export default function BookingRequestStatusPage() {
                 : status === 'Declined'
                     ? 'We could not accommodate this request. The reason is included below.'
                     : status === 'Expired or Cancelled'
-                        ? 'This booking request or its continuation link has expired or been cancelled.'
+                        ? 'This booking request has expired or been cancelled. Please submit a new booking request on the website to choose a new date and time.'
                         : '';
 
     return (

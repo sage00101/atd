@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getServiceAddressError } from './service-address.js';
-import { hasMinimumBookingNotice } from './booking-time.js';
+import { getBookingCompletionDeadline, hasMinimumBookingNotice } from './booking-time.js';
 import { isBookableBookingTime } from '../../../shared/booking-schedule.js';
 import { getMonthlyContractMonths } from '../../../shared/monthly-contract.js';
 import { redis } from './redis.js';
@@ -27,8 +27,8 @@ import { checkMonthlyWashAvailability, refundMonthlyWashForCancelledBooking, val
 
 const REQUEST_TTL_SECONDS = 60 * 60 * 24 * 365;
 const REQUEST_SLOT_TTL_SECONDS = PENDING_BOOKING_TTL_SECONDS;
-const APPROVAL_TTL_SECONDS = PENDING_BOOKING_TTL_SECONDS;
 const CONTINUATION_LOCK_SECONDS = 60 * 5;
+const MIN_YOCO_CHECKOUT_TTL_MS = 31 * 60 * 1000;
 const REQUEST_INDEX_KEY = 'booking:requests:index';
 
 const requestKey = (id) => `booking:request:${id}`;
@@ -58,6 +58,7 @@ if tonumber(request.requestExpiresAt) <= tonumber(ARGV[1]) then
   redis.call('SET', KEYS[1], cjson.encode(request), 'EX', ARGV[4])
   return {'EXPIRED'}
 end
+if tonumber(ARGV[3]) <= tonumber(ARGV[1]) then return {'APPROVAL_EXPIRED'} end
 request.status = 'approved'
 request.approvedAt = ARGV[1]
 request.approvedBy = ARGV[2]
@@ -126,10 +127,7 @@ if ARGV[2] == 'cancelled' then request.hiddenFromAdmin = false end
 if ARGV[4] ~= '' then request.checkoutId = ARGV[4] end
 if ARGV[5] ~= '' then request.checkoutUrl = ARGV[5] end
 if ARGV[6] ~= '' then request.completedAt = ARGV[6] end
-if ARGV[2] == 'awaiting_completion' then
-  request.approvalExpiresAt = request.checkoutExpiresAt
-  redis.call('PEXPIREAT', KEYS[3], request.checkoutExpiresAt)
-elseif ARGV[2] == 'confirmed' or ARGV[2] == 'cancelled' or ARGV[2] == 'expired' or ARGV[2] == 'declined' then
+if ARGV[2] == 'confirmed' or ARGV[2] == 'cancelled' or ARGV[2] == 'expired' or ARGV[2] == 'declined' then
   request.continuationTokenDigest = cjson.null
   request.continuationToken = cjson.null
   redis.call('DEL', KEYS[3])
@@ -142,22 +140,45 @@ const CLAIM_CONTINUATION_SCRIPT = `
 local raw = redis.call('GET', KEYS[1])
 if not raw then return {'NOT_FOUND'} end
 local request = cjson.decode(raw)
-if request.status == 'awaiting_completion' and request.checkoutUrl then
-  return {'EXISTING_CHECKOUT', cjson.encode(request)}
-end
-if request.status ~= 'approved' then return {request.status, cjson.encode(request)} end
 if tonumber(request.approvalExpiresAt) <= tonumber(ARGV[1]) then
   request.status = 'expired'
   request.updatedAt = ARGV[1]
   redis.call('SET', KEYS[1], cjson.encode(request), 'EX', ARGV[3])
   return {'EXPIRED', cjson.encode(request)}
 end
+local startNewAttempt = false
+if request.status == 'awaiting_completion' then
+  if request.checkoutUrl and request.checkoutExpiresAt
+    and tonumber(request.checkoutExpiresAt)
+    and tonumber(request.checkoutExpiresAt) > tonumber(ARGV[1]) then
+    return {'EXISTING_CHECKOUT', cjson.encode(request)}
+  end
+  request.status = 'approved'
+  request.checkoutId = nil
+  request.checkoutUrl = nil
+  startNewAttempt = true
+end
+if request.status ~= 'approved' then return {request.status, cjson.encode(request)} end
+if tonumber(ARGV[5]) > 0
+  and tonumber(request.approvalExpiresAt) - tonumber(ARGV[1]) < tonumber(ARGV[5]) then
+  return {'CHECKOUT_WINDOW_CLOSED', cjson.encode(request)}
+end
 local locked = redis.call('SET', KEYS[2], ARGV[1], 'NX', 'EX', ARGV[2])
 if not locked then return {'PROCESSING'} end
-if not request.checkoutExpiresAt then
-  request.checkoutExpiresAt = string.format('%.0f', tonumber(ARGV[1]) + tonumber(ARGV[4]) * 1000)
-  redis.call('SET', KEYS[1], cjson.encode(request), 'EX', ARGV[3])
+if not request.checkoutAttempt or not request.checkoutExpiresAt
+  or not tonumber(request.checkoutExpiresAt)
+  or tonumber(request.checkoutExpiresAt) <= tonumber(ARGV[1]) then
+  startNewAttempt = true
 end
+if startNewAttempt then
+  request.checkoutAttempt = (tonumber(request.checkoutAttempt) or 0) + 1
+  request.checkoutExpiresAt = string.format('%.0f', math.min(
+    tonumber(ARGV[1]) + tonumber(ARGV[4]) * 1000,
+    tonumber(request.approvalExpiresAt)
+  ))
+end
+request.updatedAt = ARGV[1]
+redis.call('SET', KEYS[1], cjson.encode(request), 'EX', ARGV[3])
 return {'OK', cjson.encode(request)}
 `;
 
@@ -212,11 +233,11 @@ function publicRequest(request, includeBooking = true) {
     };
 }
 
-function requestExpiry(request, now = Date.now()) {
+function requestExpiry(request) {
     return request.status === 'pending_approval'
         ? Number(request.requestExpiresAt)
         : ['approved', 'processing', 'awaiting_completion'].includes(request.status)
-            ? Number(request.approvalExpiresAt)
+            ? getBookingCompletionDeadline(request.booking?.bookingDate, request.booking?.bookingTime)
             : 0;
 }
 
@@ -224,7 +245,18 @@ async function expireRequestIfNeeded(request) {
     if (!request || !['pending_approval', 'approved', 'processing', 'awaiting_completion'].includes(request.status)) {
         return request;
     }
-    if (requestExpiry(request) > Date.now()) return request;
+    const deadline = requestExpiry(request);
+    if (deadline > Date.now()) {
+        const ttl = Math.ceil((deadline - Date.now()) / 1000);
+        if (Number(request.approvalExpiresAt) !== deadline) {
+            request.approvalExpiresAt = deadline;
+            await redis.set(requestKey(request.id), request, { ex: REQUEST_TTL_SECONDS });
+        }
+        if (request.continuationTokenDigest) {
+            await redis.set(continuationTokenKey(request.continuationTokenDigest), request.id, { ex: ttl });
+        }
+        return request;
+    }
     const changed = await redis.eval(UPDATE_REQUEST_STATUS_SCRIPT, [
         requestKey(request.id),
         continuationLockKey(request.id),
@@ -252,10 +284,12 @@ async function expireRequestIfNeeded(request) {
 function getRequestError(status) {
     const messages = {
         NOT_FOUND: 'Booking request not found.',
-        EXPIRED: 'This booking request or approval link has expired.',
+        EXPIRED: 'This booking request or approval link has expired. Please submit a new booking request with a new date and time.',
+        APPROVAL_EXPIRED: 'The booking is within one hour. Please submit a new booking request with a new date and time.',
+        CHECKOUT_WINDOW_CLOSED: 'There is not enough time to start Yoco payment before the one-hour booking cutoff. Please submit a new booking request with a new date and time.',
         pending_approval: 'This booking request has not been approved yet.',
         declined: 'This booking request was declined.',
-        expired: 'This booking request or approval link has expired.',
+        expired: 'This booking request or approval link has expired. Please submit a new booking request with a new date and time.',
         cancelled: 'This booking request was cancelled.',
         confirmed: 'This booking request has already been completed.',
         processing: 'This booking request is already being processed. Please wait a moment and check its status.',
@@ -429,9 +463,15 @@ export async function getBookingRequestByStatusToken(token) {
 
 export async function getBookingRequestByContinuationToken(token) {
     const tokenDigest = digestToken(token);
-    const id = await redis.get(continuationTokenKey(tokenDigest));
-    if (!id) return null;
-    const request = await expireRequestIfNeeded(await redis.get(requestKey(id)));
+    let id = await redis.get(continuationTokenKey(tokenDigest));
+    let request = id ? await redis.get(requestKey(id)) : null;
+    if (!request || request.continuationTokenDigest !== tokenDigest) {
+        const ids = await redis.lrange(REQUEST_INDEX_KEY, 0, 999);
+        const requests = ids.length ? await redis.mget(...ids.map(requestKey)) : [];
+        request = requests.find((record) => record?.continuationTokenDigest === tokenDigest
+            && record.continuationToken === token) || null;
+    }
+    request = await expireRequestIfNeeded(request);
     if (!request || request.continuationTokenDigest !== tokenDigest) return null;
     return request;
 }
@@ -506,13 +546,18 @@ export async function acceptBookingRequest(id, adminName) {
         && request.booking?.bookingType !== 'monthly-entitlement') {
         return { request: await acceptOnsiteBookingRequest(request, name), continuationToken: null };
     }
+    if (!hasMinimumBookingNotice(request.booking?.bookingDate, request.booking?.bookingTime)) {
+        throw new Error(getRequestError('APPROVAL_EXPIRED'));
+    }
     const slotOwner = await getBookingSlotOwner(request.booking.bookingDate, request.booking.bookingTime);
     if (slotOwner && slotOwner !== request.reference) {
         throw new Error('The requested time slot is no longer available.');
     }
     const continuationToken = createToken();
     const now = Date.now();
-    const approvalExpiresAt = now + APPROVAL_TTL_SECONDS * 1000;
+    const approvalExpiresAt = getBookingCompletionDeadline(request.booking.bookingDate, request.booking.bookingTime);
+    const approvalTtl = Math.ceil((approvalExpiresAt - now) / 1000);
+    if (approvalTtl <= 0) throw new Error(getRequestError('APPROVAL_EXPIRED'));
     const result = await redis.eval(ACCEPT_REQUEST_SCRIPT, [
         requestKey(requestId),
         continuationTokenKey(digestToken(continuationToken)),
@@ -522,7 +567,7 @@ export async function acceptBookingRequest(id, adminName) {
         String(approvalExpiresAt),
         String(REQUEST_TTL_SECONDS),
         digestToken(continuationToken),
-        String(APPROVAL_TTL_SECONDS),
+        String(approvalTtl),
         continuationToken,
     ]);
     if (!Array.isArray(result) || result[0] !== 'OK') {
@@ -648,6 +693,8 @@ export async function declineBookingRequest(id, adminName, reason) {
 export async function beginBookingContinuation(token) {
     const request = await getBookingRequestByContinuationToken(token);
     if (!request) throw new Error(getRequestError('NOT_FOUND'));
+    const needsYocoCheckout = request.booking?.requestedPaymentMethod === 'online'
+        && request.booking?.bookingType !== 'monthly-entitlement';
     const result = await redis.eval(CLAIM_CONTINUATION_SCRIPT, [
         requestKey(request.id),
         continuationLockKey(request.id),
@@ -656,6 +703,7 @@ export async function beginBookingContinuation(token) {
         String(CONTINUATION_LOCK_SECONDS),
         String(REQUEST_TTL_SECONDS),
         String(PENDING_BOOKING_TTL_SECONDS),
+        String(needsYocoCheckout ? MIN_YOCO_CHECKOUT_TTL_MS : 0),
     ]);
     if (result?.[0] === 'EXISTING_CHECKOUT') {
         return { status: result[0], request: parseScriptRecord(result[1]) };
@@ -689,7 +737,6 @@ export async function completeBookingContinuation(id, { status, checkoutId = '',
         checkoutUrl,
         status === 'confirmed' ? new Date().toISOString() : '',
         String(REQUEST_TTL_SECONDS),
-        String(APPROVAL_TTL_SECONDS),
     ]);
     return updated?.[0] === 'OK';
 }

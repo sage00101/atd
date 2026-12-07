@@ -37,7 +37,14 @@ mock.module('../api/_lib/monthly-promos.js', { exports: {
 } });
 mock.module('../api/_lib/booking-approval.js', { exports: {
     beginBookingContinuation: async () => ({
-        request: { id: 'request-id', reference: 'REF123', booking: approvedBooking, continuationToken: 'test-token', approvalExpiresAt: Date.now() + 300000, checkoutExpiresAt: Date.now() + 5 * 86400000 },
+        request: {
+            id: 'request-id', reference: 'REF123', booking: approvedBooking, continuationToken: 'test-token', checkoutAttempt: 1,
+            approvalExpiresAt: new Date(`${approvedBooking.bookingDate}T${approvedBooking.bookingTime}:00+02:00`).getTime() - 3600000,
+            checkoutExpiresAt: Math.min(
+                Date.now() + 5 * 86400000,
+                new Date(`${approvedBooking.bookingDate}T${approvedBooking.bookingTime}:00+02:00`).getTime() - 3600000,
+            ),
+        },
     }),
     completeBookingContinuation: async () => true,
     resetBookingContinuation: async () => {},

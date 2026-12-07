@@ -30,7 +30,7 @@ const redis = Object.fromEntries(['get', 'mget', 'set', 'del', 'lrange', 'lpush'
     throw new Error(`Unexpected Redis call: ${name}`);
 }]));
 mock.module('../api/_lib/redis.js', { exports: { redis } });
-const [{ validateBookingRequest, createBookingRequest, acceptBookingRequest, beginBookingContinuation, completeBookingContinuation, listBookingRequests, cancelBookedSlotRecords }, { getBookedSlotsInRange, reserveBookingSlot, savePendingBooking, getMonthlyPackagePriceCents, getMonthlyPackageTotalCents, markBookingConfirmed, markOnsiteBookingPaid },
+const [{ validateBookingRequest, createBookingRequest, acceptBookingRequest, beginBookingContinuation, getBookingRequestByContinuationToken, completeBookingContinuation, resetBookingContinuation, listBookingRequests, cancelBookedSlotRecords }, { getBookedSlotsInRange, reserveBookingSlot, savePendingBooking, getMonthlyPackagePriceCents, getMonthlyPackageTotalCents, markBookingConfirmed, markOnsiteBookingPaid },
     { default: cancelHandler }, { default: webhookHandler }, { default: calendarHandler }, { default: availabilityHandler },
     { default: promoValidationHandler }, { default: promoManagerHandler }] = await Promise.all([
     import('../api/_lib/booking-approval.js'),
@@ -108,6 +108,7 @@ function installRedisStub(t) {
             if (!request) return ['NOT_FOUND'];
             if (request.status !== 'pending_approval') return [request.status];
             if (Number(request.requestExpiresAt) <= Number(args[0])) return ['EXPIRED'];
+            if (Number(args[2]) <= Number(args[0])) return ['APPROVAL_EXPIRED'];
             const updated = { ...request, status: 'approved', approvedAt: args[0], approvedBy: args[1],
                 approvalExpiresAt: args[2], continuationTokenDigest: args[4], continuationToken: args[6] };
             values.set(keys[0], updated);
@@ -116,11 +117,36 @@ function installRedisStub(t) {
             return ['OK', JSON.stringify(updated)];
         }
         if (script.includes('request.checkoutExpiresAt = string.format')) {
-            const request = values.get(keys[0]);
+            let request = values.get(keys[0]);
             if (!request) return ['NOT_FOUND'];
+            if (Number(request.approvalExpiresAt) <= Number(args[0])) return ['EXPIRED', JSON.stringify(request)];
+            if (request.status === 'awaiting_completion' && request.checkoutUrl
+                && Number(request.checkoutExpiresAt) > Number(args[0])) {
+                return ['EXISTING_CHECKOUT', JSON.stringify(request)];
+            }
+            let startNewAttempt = false;
+            if (request.status === 'awaiting_completion') {
+                request = { ...request, status: 'approved' };
+                delete request.checkoutId;
+                delete request.checkoutUrl;
+                startNewAttempt = true;
+            }
             if (request.status !== 'approved') return [request.status];
-            if (Number(request.approvalExpiresAt) <= Number(args[0])) return ['EXPIRED'];
-            const updated = { ...request, checkoutExpiresAt: request.checkoutExpiresAt || String(Number(args[0]) + Number(args[3]) * 1000) };
+            if (Number(args[4]) > 0
+                && Number(request.approvalExpiresAt) - Number(args[0]) < Number(args[4])) {
+                return ['CHECKOUT_WINDOW_CLOSED', JSON.stringify(request)];
+            }
+            if (!request.checkoutAttempt || !request.checkoutExpiresAt
+                || Number(request.checkoutExpiresAt) <= Number(args[0])) {
+                startNewAttempt = true;
+            }
+            const updated = {
+                ...request,
+                ...(startNewAttempt ? {
+                    checkoutAttempt: (request.checkoutAttempt || 0) + 1,
+                    checkoutExpiresAt: String(Math.min(Number(args[0]) + Number(args[3]) * 1000, Number(request.approvalExpiresAt))),
+                } : {}),
+            };
             values.set(keys[0], updated);
             return ['OK', JSON.stringify(updated)];
         }
@@ -152,9 +178,10 @@ function installRedisStub(t) {
             if (request.status !== args[0]) return [request.status];
             const updated = { ...request, status: args[1], updatedAt: args[2] };
             if (args[1] === 'cancelled') updated.hiddenFromAdmin = false;
-            if (args[1] === 'awaiting_completion') {
-                updated.approvalExpiresAt = request.checkoutExpiresAt;
-                ttls.set(keys[2], (Number(request.checkoutExpiresAt) - Date.now()) / 1000);
+            if (['confirmed', 'cancelled', 'expired', 'declined'].includes(args[1])) {
+                updated.continuationTokenDigest = null;
+                updated.continuationToken = null;
+                values.delete(keys[2]);
             }
             values.set(keys[0], updated);
             return ['OK', JSON.stringify(updated)];
@@ -169,6 +196,11 @@ function installRedisStub(t) {
             if (values.has(keys[0])) return 0;
             return sets.get(keys[1])?.delete(args[0]) ? 1 : 0;
         }
+        if (script.includes('if not raw then return 0 end') && script.includes("redis.call('DEL', KEYS[2])")) {
+            if (!values.has(keys[0])) return 0;
+            values.delete(keys[1]);
+            return 1;
+        }
         throw new Error('Unexpected Redis script');
     });
     return { values, sets, lists, ttls };
@@ -176,7 +208,9 @@ function installRedisStub(t) {
 
 test('online booking requests and checkout do not hold a slot before payment', async (t) => {
     const db = installRedisStub(t);
-    const start = slotDateTime('2026-11-10', '14:30').getTime() - 10 * 86400000;
+    const slot = slotDateTime('2026-11-10', '14:30').getTime();
+    const start = slot - 30 * 86400000;
+    const approvalDeadline = slot - 60 * 60 * 1000;
     t.mock.method(Date, 'now', () => start);
     const booking = {
         purchaseType: 'single', vehicleType: 'Sedan / Hatchback', bookingDate: '2026-11-10', bookingTime: '14:30',
@@ -184,21 +218,29 @@ test('online booking requests and checkout do not hold a slot before payment', a
         termsAccepted: true, requestedPaymentMethod: 'online',
     };
     const { request } = await createBookingRequest(booking);
-    const slot = 'booking-slot:2026-11-10:14:30';
+    const slotKey = 'booking-slot:2026-11-10:14:30';
     const fiveDays = 5 * 86400;
     assert.equal(request.requestExpiresAt, start + fiveDays * 1000);
-    assert.equal(db.values.has(slot), false);
+    assert.equal(db.values.has(slotKey), false);
     assert.deepEqual(await getBookedSlotsInRange('2026-11-10', '2026-11-10'), {});
     Date.now.mock.mockImplementation(() => start + fiveDays * 1000 - 1);
     assert.equal((await listBookingRequests())[0].status, 'pending_approval');
     const approved = await acceptBookingRequest(request.id, 'Manager');
-    assert.equal(Number(approved.request.approvalExpiresAt), Date.now() + fiveDays * 1000);
-    assert.equal(db.values.has(slot), false);
+    assert.equal(Number(approved.request.approvalExpiresAt), approvalDeadline);
+    assert.equal(db.values.has(slotKey), false);
     const tokenKey = `booking:request-continuation:${approved.request.continuationTokenDigest}`;
-    assert.equal(db.ttls.get(tokenKey), fiveDays);
+    const approvalTtl = Math.ceil((approvalDeadline - Date.now()) / 1000);
+    assert.equal(db.ttls.get(tokenKey), approvalTtl);
+    db.values.delete(tokenKey);
+    assert.equal((await getBookingRequestByContinuationToken(approved.continuationToken)).id, request.id);
+    assert.equal(db.values.get(tokenKey), request.id);
     const continuation = await beginBookingContinuation(approved.continuationToken);
     assert.equal(Number(continuation.request.checkoutExpiresAt), Date.now() + fiveDays * 1000);
-    assert.equal((await beginBookingContinuation(approved.continuationToken)).request.checkoutExpiresAt, continuation.request.checkoutExpiresAt);
+    assert.equal(continuation.request.checkoutAttempt, 1);
+    await resetBookingContinuation(request.id);
+    const retriedCreation = await beginBookingContinuation(approved.continuationToken);
+    assert.equal(retriedCreation.request.checkoutAttempt, 1);
+    assert.equal(retriedCreation.request.checkoutExpiresAt, continuation.request.checkoutExpiresAt);
 
     await savePendingBooking('checkout', {
         ...booking,
@@ -206,16 +248,74 @@ test('online booking requests and checkout do not hold a slot before payment', a
         cancellationToken: 'cancel-token',
         status: 'pending',
     });
-    assert.equal(db.values.has(slot), false);
+    assert.equal(db.values.has(slotKey), false);
     assert.equal(db.ttls.get('booking:checkout'), fiveDays);
     assert.equal(db.ttls.get('booking-cancel-token:cancel-token'), fiveDays);
     assert.deepEqual(await getBookedSlotsInRange('2026-11-10', '2026-11-10'), {});
-    assert.equal(await completeBookingContinuation(request.id, { status: 'awaiting_completion', checkoutId: 'checkout' }), true);
-    assert.equal(db.ttls.get(tokenKey), fiveDays);
-    Date.now.mock.mockImplementation(() => start + 2 * fiveDays * 1000 - 2);
+    assert.equal(await completeBookingContinuation(request.id, {
+        status: 'awaiting_completion', checkoutId: 'checkout', checkoutUrl: 'https://example.test/checkout',
+    }), true);
+    assert.equal(db.ttls.get(tokenKey), approvalTtl);
+    const firstCheckoutExpiry = Number(continuation.request.checkoutExpiresAt);
+    Date.now.mock.mockImplementation(() => firstCheckoutExpiry - 1);
     assert.equal((await listBookingRequests())[0].status, 'awaiting_completion');
-    Date.now.mock.mockImplementation(() => start + 2 * fiveDays * 1000 - 1);
+    Date.now.mock.mockImplementation(() => approvalDeadline - 2 * 86400000);
+    const retry = await beginBookingContinuation(approved.continuationToken);
+    assert.equal(retry.status, 'OK');
+    assert.equal(retry.request.checkoutAttempt, 2);
+    assert.equal(Number(retry.request.checkoutExpiresAt), approvalDeadline);
+    Date.now.mock.mockImplementation(() => approvalDeadline - 1);
+    assert.equal((await listBookingRequests())[0].status, 'approved');
+    Date.now.mock.mockImplementation(() => approvalDeadline);
     assert.equal((await listBookingRequests())[0].status, 'expired');
+});
+
+test('manager cannot issue an approval link within one hour of the booking', async (t) => {
+    const db = installRedisStub(t);
+    const slot = slotDateTime('2026-11-10', '14:30').getTime();
+    t.mock.method(Date, 'now', () => slot - 60 * 60 * 1000);
+    const request = {
+        id: 'late-request',
+        reference: 'LATE123',
+        status: 'pending_approval',
+        requestExpiresAt: slot + 86400000,
+        booking: {
+            bookingDate: '2026-11-10',
+            bookingTime: '14:30',
+            requestedPaymentMethod: 'online',
+        },
+    };
+    db.values.set('booking:request:late-request', request);
+
+    await assert.rejects(acceptBookingRequest(request.id, 'Manager'), /within one hour/);
+    assert.deepEqual([...db.values.keys()], ['booking:request:late-request']);
+});
+
+test('new Yoco checkouts stop before the provider minimum-expiry window', async (t) => {
+    const db = installRedisStub(t);
+    const slot = slotDateTime('2026-11-10', '14:30').getTime();
+    const approvalDeadline = slot - 60 * 60 * 1000;
+    const now = approvalDeadline - 30 * 60 * 1000;
+    t.mock.method(Date, 'now', () => now);
+    const token = 'near-cutoff-token';
+    const tokenDigest = crypto.createHash('sha256').update(token).digest('hex');
+    db.values.set('booking:request:near-cutoff', {
+        id: 'near-cutoff',
+        reference: 'NEAR123',
+        status: 'approved',
+        booking: {
+            bookingDate: '2026-11-10',
+            bookingTime: '14:30',
+            requestedPaymentMethod: 'online',
+        },
+        approvalExpiresAt: approvalDeadline,
+        continuationToken: token,
+        continuationTokenDigest: tokenDigest,
+    });
+    db.values.set(`booking:request-continuation:${tokenDigest}`, 'near-cutoff');
+
+    await assert.rejects(beginBookingContinuation(token), /not enough time to start Yoco payment/);
+    assert.equal(db.values.get('booking:request:near-cutoff').status, 'approved');
 });
 
 test('successful online payment atomically claims its slot and exposes it as booked', async (t) => {
@@ -684,6 +784,68 @@ test('manager separates cancelled requests from expired requests', async () => {
     vm.runInContext(`${script.slice(start, end)}\nrenderExpiredRequests(); renderBookingActivity();`, context);
     assert.equal(context.expiredRequestCards.innerHTML, 'expired');
     assert.equal(context.activityCards.innerHTML, 'cancelled');
+});
+
+test('manager booking details show only the requested fields in order', async () => {
+    const res = response();
+    await promoManagerHandler({ method: 'GET', headers: { accept: 'text/html' } }, res);
+    const script = res.body.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const start = script.indexOf('function requestDisplayValue(');
+    const end = script.indexOf('function renderBookingRequests()', start);
+    const context = vm.createContext({
+        binIcon: '',
+        escapeHtml: (value) => String(value ?? ''),
+    });
+    vm.runInContext(`${script.slice(start, end)}\nthis.renderCard = renderBookingRequestCard;`, context);
+
+    const html = context.renderCard({
+        id: 'request-1',
+        reference: 'REF123',
+        kind: 'single-wash',
+        submittedAt: '2026-11-30T08:00:00.000Z',
+        status: 'confirmed',
+        publicStatus: 'Confirmed',
+        booking: {
+            bookingDate: '2026-12-01',
+            bookingTime: '14:30',
+            purchaseType: 'single',
+            requestedPaymentMethod: 'onsite',
+            vehicleType: 'SUV / Bakkie',
+            packageName: 'Single Wash',
+            customer: {
+                firstName: 'Eugene',
+                surname: 'Gregory',
+                address: '37 Adamastor Road',
+                mobile: '083 405 0842',
+                email: 'eugene@example.com',
+                vehicle: 'Renault Kiger',
+                registration: 'CAA427677',
+                notes: 'Call on arrival',
+            },
+        },
+    });
+    const labels = Array.from(html.matchAll(/<dt>(.*?)<\/dt>/g), ([, label]) => label);
+
+    assert.deepEqual(labels, [
+        'Customer Name',
+        'Customer Surname',
+        'Booking date',
+        'Booking time',
+        'Booking reference',
+        'Purchase type',
+        'Payment method',
+        'Location',
+        'Contact mobile',
+        'Customer email',
+        'Vehicle make and model',
+        'Customer Vehicle',
+        'Customer registration',
+    ]);
+    assert.ok(html.includes('<dt>Location</dt><dd>37 Adamastor Road</dd>'));
+    assert.ok(html.includes('<dt>Payment method</dt><dd>onsite</dd>'));
+    assert.ok(html.includes('<dt>Vehicle make and model</dt><dd>Renault Kiger</dd>'));
+    assert.ok(html.includes('<dt>Customer Vehicle</dt><dd>SUV / Bakkie</dd>'));
+    assert.equal(labels.filter((label) => label === 'Booking reference').length, 1);
 });
 
 test('manager deactivation and permanent deletion require an explicit yes', async () => {

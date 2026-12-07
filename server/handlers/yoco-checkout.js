@@ -520,7 +520,9 @@ export default async function handler(req, res) {
         }
 
         const siteUrl = process.env.SITE_URL || 'https://sage00101.github.io/atd/';
-        const idempotencyKey = crypto.createHash('sha256').update(approvalRequest.id).digest('hex');
+        const idempotencyKey = crypto.createHash('sha256')
+            .update(`${approvalRequest.id}:${approvalRequest.checkoutAttempt}`)
+            .digest('hex');
         const cancellationToken = crypto.createHmac('sha256', approvalRequest.continuationToken)
             .update('booking-cancellation')
             .digest('base64url');

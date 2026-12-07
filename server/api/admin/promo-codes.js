@@ -913,20 +913,25 @@ function whatsAppButton(id){
   return '<button type="button" data-request-action="whatsapp-approval" data-id="'+escapeHtml(id)+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 11.8a8.5 8.5 0 0 1-12.6 7.4L3.5 20.5l1.3-4.3A8.5 8.5 0 1 1 20.5 11.8Z"/><path d="M8.2 8.2c.3-.4.8-.5 1.1-.1l1 1.5c.2.3.2.6-.1.9l-.6.7a6.1 6.1 0 0 0 3.2 3.2l.7-.6c.3-.3.6-.3.9-.1l1.5 1c.4.3.3.8-.1 1.1-.5.5-1.2.8-1.9.6-2.7-.8-5.8-3.9-6.6-6.6-.2-.7.1-1.4.6-1.9Z"/></svg>Open WhatsApp</button>';
 }
 function renderBookingRequestCard(record,showActions=false){
-    const customer=record.booking?.customer||{};
+    const booking=record.booking||{};
+    const customer=booking.customer||{};
     const displayStatus=record.status==='cancelled'?'Cancelled':record.publicStatus;
     const identity=(String(customer.firstName||'')+' '+String(customer.surname||'')).trim()||'Customer';
-    const detailRows=[];
-    detailRows.push(['Booking reference',record.reference],['Request kind',record.kind],['Submitted',record.submittedAt],['Current status',displayStatus]);
-    Object.entries(record.booking||{}).forEach(([key,value])=>{
-      if(key==='contractFileBase64'||key==='customer') return;
-      detailRows.push([key.replace(/([A-Z])/g,' $1').replace(/^./,letter=>letter.toUpperCase()),value]);
-    });
-    Object.entries(customer).forEach(([key,value])=>{
-      detailRows.push(['Customer '+key.replace(/([A-Z])/g,' $1'),value]);
-    });
-    if(record.approvedBy) detailRows.push(['Approved by',record.approvedBy],['Approved at',record.approvedAt]);
-    if(record.declinedBy) detailRows.push(['Declined by',record.declinedBy],['Declined at',record.declinedAt],['Decline reason',record.declineReason]);
+    const detailRows=[
+      ['Customer Name',customer.firstName],
+      ['Customer Surname',customer.surname],
+      ['Booking date',booking.bookingDate],
+      ['Booking time',booking.bookingTime],
+      ['Booking reference',record.reference],
+      ['Purchase type',booking.purchaseType],
+      ['Payment method',booking.requestedPaymentMethod||booking.paymentMethod],
+      ['Location',booking.address||customer.address],
+      ['Contact mobile',customer.mobile],
+      ['Customer email',customer.email],
+      ['Vehicle make and model',customer.vehicle],
+      ['Customer Vehicle',booking.vehicleType],
+      ['Customer registration',customer.registration]
+    ];
     const details=detailRows.map(([label,value])=>'<dt>'+escapeHtml(label)+'</dt><dd>'+escapeHtml(requestDisplayValue(value))+'</dd>').join('');
     const actions=showActions&&record.status==='pending_approval'
       ?'<div class="booking-request-actions"><button type="button" data-request-action="accept" data-id="'+escapeHtml(record.id)+'">Accept Booking</button><button type="button" class="danger" data-request-action="decline" data-id="'+escapeHtml(record.id)+'">Decline Booking</button></div>'
