@@ -923,7 +923,7 @@ function renderBookingRequestCard(record,showActions=false){
       ['Booking date',booking.bookingDate],
       ['Booking time',booking.bookingTime],
       ['Booking reference',record.reference],
-      ['Purchase type',booking.purchaseType],
+      ['Purchase type',booking.purchaseType==='monthly'?purchaseTypeLabel(booking):booking.purchaseType],
       ['Payment method',booking.requestedPaymentMethod||booking.paymentMethod],
       ['Location',booking.address||customer.address],
       ['Contact mobile',customer.mobile],
@@ -1078,6 +1078,21 @@ function packageLabel(record){
   const tier=record.packageTier==='premium'?'Premium':'Standard';
   return group+' · '+tier+' Package';
 }
+function purchaseTypeLabel(record){
+  let clientType=record.clientType;
+  let packageTier=record.packageTier;
+  const packageId=String(record.packageId||'').toLowerCase();
+  if(!clientType){
+    clientType=packageId.startsWith('business')?'business':'private';
+  }
+  if(!packageTier){
+    packageTier=packageId.includes('premium')?'premium':'standard';
+  }
+  const months=Number(String(record.contractOption||'1-months').match(/^(\d+)-months?$/)?.[1])||1;
+  const group=clientType==='business'?'Business':'Private';
+  const tier=packageTier==='premium'?'Premium':'Standard';
+  return group+': '+tier+' - '+months+' month'+(months===1?'':'s');
+}
 function normalizeSearch(value){
   return String(value||'').toLocaleLowerCase('en-ZA').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim();
 }
@@ -1087,6 +1102,7 @@ function matchesEntitlement(record,query){
     record.customerName,record.firstName,record.surname,record.email,record.customerPhone,
     String(record.customerPhone||'').replace(/\D/g,''),record.businessName,record.clientType,
     record.packageTier,record.status,record.id,record.code,
+    purchaseTypeLabel(record),
     ...(record.codes||[]).map(entry=>entry.code),
     ...(record.codeHistory||[]).map(entry=>entry.code),
     ...(record.paymentHistory||[]).flatMap(entry=>[entry.reference,entry.gatewayReference]),
@@ -1135,10 +1151,10 @@ function renderEntitlementCard(record){
     ?'<div class="entitlement-code"><code>'+escapeHtml(record.code)+'</code><button type="button" data-action="copy" data-code="'+escapeHtml(record.code)+'">Copy</button></div>'
     :'<p class="hint" role="status">'+(record.active?'No active code. Generate a new code to restore customer access.':'Access code revoked. Reactivate, then generate a fresh code if needed.')+'</p>';
   return '<article class="entitlement-card" data-id="'+escapeHtml(record.id)+'">'+
-    '<div class="entitlement-top"><div><div class="entitlement-title"><h3 class="entitlement-name">'+escapeHtml(record.customerName)+'</h3><span class="status-pill '+slug+'">'+escapeHtml(isArchivedRecord(record)&&record.active===false?'Deactivated':record.status)+'</span></div><p class="entitlement-meta">'+escapeHtml(record.email)+' · '+escapeHtml(record.customerPhone||'No phone')+'<br>'+escapeHtml(packageLabel(record))+(record.vehicleType?' · '+escapeHtml(record.vehicleType):'')+'</p></div>'+(isArchivedRecord(record)?'<button type="button" class="bin-button" data-action="delete-permanent" aria-label="Delete account permanently" title="Delete account permanently">'+binIcon+'</button>':'')+'</div>'+
+    '<div class="entitlement-top"><div><div class="entitlement-title"><h3 class="entitlement-name">'+escapeHtml(record.customerName)+'</h3><span class="status-pill '+slug+'">'+escapeHtml(isArchivedRecord(record)&&record.active===false?'Deactivated':record.status)+'</span></div><p class="entitlement-meta">'+escapeHtml(record.email)+' · '+escapeHtml(record.customerPhone||'No phone')+'<br><strong>Purchase type:</strong> '+escapeHtml(purchaseTypeLabel(record))+(record.vehicleType?' · '+escapeHtml(record.vehicleType):'')+'</p></div>'+(isArchivedRecord(record)?'<button type="button" class="bin-button" data-action="delete-permanent" aria-label="Delete account permanently" title="Delete account permanently">'+binIcon+'</button>':'')+'</div>'+
     ''+
     '<details class="account-collapse"><summary aria-label="Expand or collapse account"></summary><div class="account-collapse-body">'+
-    '<p class="entitlement-meta">'+escapeHtml(record.businessName||'')+(record.businessName?'<br>':'')+escapeHtml(dateRange)+(record.contractOption?'<br>'+escapeHtml(record.contractOption)+' contract':'')+'</p>'+
+    '<p class="entitlement-meta">'+escapeHtml(record.businessName||'')+(record.businessName?'<br>':'')+'<strong>Purchase type:</strong> '+escapeHtml(purchaseTypeLabel(record))+'<br>'+escapeHtml(dateRange)+(record.contractOption?'<br>'+escapeHtml(record.contractOption)+' contract':'')+'</p>'+
     codeBlock+(additionalCodes?'<details class="entitlement-history"><summary>Other account codes ('+(record.codes.length-1)+')</summary><ul class="history-list">'+additionalCodes+'</ul></details>':'')+
     '<div class="usage-grid"><div class="usage-cell"><strong>'+record.creditsAvailable+'</strong><span>Available wash credits</span></div><div class="usage-cell"><strong>'+record.monthlyAllowance+'</strong><span>Booking cap · '+escapeHtml(formatMonth(record.period))+'</span></div><div class="usage-cell"><strong>'+record.used+'</strong><span>Used this month'+(record.reserved?' · '+record.reserved+' pending':'')+'</span></div><div class="usage-cell"><strong>'+record.periodRemaining+'</strong><span>Booking slots left this month</span></div></div>'+
     '<p class="hint" style="margin:8px 0 0">Calendar month: '+escapeHtml(record.period)+' to '+escapeHtml(record.periodEnd||'')+' · unused credits roll over and do not expire.</p>'+
