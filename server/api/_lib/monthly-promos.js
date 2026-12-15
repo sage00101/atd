@@ -639,7 +639,7 @@ function validateEntitlementInput(input, { allowLegacyTerm = false } = {}) {
     const packageTier = String(input?.packageTier || '');
     const vehicleType = String(input?.vehicleType || '').trim();
     const packageId = `${clientType}-${packageTier}`;
-    const contractOption = String(input?.contractOption || '1-months');
+    const contractOption = String(input?.contractOption || '').trim();
     const validFrom = String(input?.validFrom || getSouthAfricanDate());
     const validUntil = String(input?.validUntil || '');
 
@@ -667,7 +667,7 @@ function validateEntitlementInput(input, { allowLegacyTerm = false } = {}) {
         throw new Error('Business / Fleet / Family accounts only have the Standard package.');
     }
     const getContractMonths = allowLegacyTerm ? getMonthlyContractMonths : getAvailableMonthlyContractMonths;
-    if (!getContractMonths(contractOption, packageId)) {
+    if (contractOption ? !getContractMonths(contractOption, packageId) : !allowLegacyTerm) {
         throw new Error('Choose a valid contract duration for this monthly package (1 or 3 months).');
     }
     if (vehicleType && !MONTHLY_VEHICLE_TYPES.includes(vehicleType)) {
@@ -683,7 +683,7 @@ function validateEntitlementInput(input, { allowLegacyTerm = false } = {}) {
         throw new Error('The entitlement end date must be on or after its start date.');
     }
 
-    return {
+    const details = {
         customerName,
         firstName,
         surname,
@@ -698,6 +698,9 @@ function validateEntitlementInput(input, { allowLegacyTerm = false } = {}) {
         validFrom,
         validUntil: validUntil || null,
     };
+    if (contractOption) details.contractOption = contractOption;
+    else delete details.contractOption;
+    return details;
 }
 
 export const MONTHLY_VEHICLE_TYPES = ['Sedan / Hatchback', 'SUV / Bakkie', 'Minibus / Van'];
@@ -897,7 +900,7 @@ export async function provisionMonthlyEntitlementFromPaidPurchase(booking) {
     if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
         throw new Error('The paid monthly package amount is invalid.');
     }
-    const contractOption = String(booking.contractOption || '1-months');
+    const contractOption = String(booking.contractOption || '').trim();
     const contractMonths = getMonthlyContractMonths(contractOption, packageId);
     if (!contractMonths) throw new Error('The paid monthly package has an invalid contract duration.');
 
@@ -1088,12 +1091,6 @@ export async function recordMonthlyEntitlementPayment({
 
     let entitlement = await redis.get(entitlementKey(id));
     if (!entitlement) throw new Error('Monthly entitlement not found.');
-    const now = new Date().toISOString();
-    const today = getSouthAfricanDate();
-    const currentPeriod = getBillingPeriod(today);
-    await migratePeriodHistory(id, currentPeriod);
-    entitlement = await ensureCreditLedger(entitlement, currentPeriod);
-
     const reference = suppliedReference || `manual-${crypto.randomUUID()}`;
     const pending = await redis.get(pendingPurchaseKey(reference));
     if (pending) {
@@ -1114,9 +1111,15 @@ export async function recordMonthlyEntitlementPayment({
     const paidAt = pending?.paidAt || `${enteredPaymentDate}T12:00:00+02:00`;
     const effectivePaymentDate = getSouthAfricanDate(new Date(paidAt));
     const packageId = String(pending?.packageId || entitlement.packageId || `${entitlement.clientType}-${entitlement.packageTier}`);
-    const paidContractOption = String(pending?.contractOption || contractOption || entitlement.contractOption || '1-months');
+    const paidContractOption = String(pending?.contractOption || contractOption || '').trim();
     const monthsPaid = (pending ? getMonthlyContractMonths : getAvailableMonthlyContractMonths)(paidContractOption, packageId);
     if (!monthsPaid) throw new Error('Choose a valid contract duration for this monthly payment (1 or 3 months).');
+
+    const now = new Date().toISOString();
+    const today = getSouthAfricanDate();
+    const currentPeriod = getBillingPeriod(today);
+    await migratePeriodHistory(id, currentPeriod);
+    entitlement = await ensureCreditLedger(entitlement, currentPeriod);
     const initialWashUsed = Boolean(pending?.bookingDate);
     const creditsAdded = Math.max(entitlement.monthlyAllowance * monthsPaid - (initialWashUsed ? 1 : 0), 0);
     const currentTermActive = entitlement.validUntil && entitlement.validUntil >= effectivePaymentDate;
@@ -1351,7 +1354,8 @@ export async function updateMonthlyEntitlement(id, input) {
         validFrom: input?.validFrom === undefined ? existing.validFrom : input.validFrom,
         validUntil: input?.validUntil === undefined ? existing.validUntil : input.validUntil,
     }, {
-        allowLegacyTerm: (input?.contractOption === undefined || input.contractOption === existing.contractOption)
+        allowLegacyTerm: (input?.contractOption === undefined || input.contractOption === existing.contractOption
+            || (!input.contractOption && !existing.contractOption))
             && (input?.clientType === undefined || input.clientType === existing.clientType)
             && (input?.packageTier === undefined || input.packageTier === existing.packageTier),
     });

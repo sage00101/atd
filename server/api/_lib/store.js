@@ -146,7 +146,7 @@ export function getMonthlyPackagePriceCents(packageId, vehicleType, fleetSizeTie
     return packageRates?.[vehicleType];
 }
 
-export function getMonthlyPackageTotalCents(packageId, vehicleType, fleetSizeTier, fleetVehicleCount, contractOption = '1-months') {
+export function getMonthlyPackageTotalCents(packageId, vehicleType, fleetSizeTier, fleetVehicleCount, contractOption) {
     const contractMonths = getOnlineMonthlyContractMonths(contractOption, packageId);
     if (!contractMonths) return undefined;
     const pricePerVehicle = getMonthlyPackagePriceCents(packageId, vehicleType, fleetSizeTier, fleetVehicleCount);

@@ -555,7 +555,8 @@ test('business package uses the selected fleet tier and requires that tier', asy
     assert.equal(getMonthlyPackagePriceCents('business-standard', 'Minibus / Van', '9+', 9), 39000);
     assert.equal(getMonthlyPackagePriceCents('business-standard', 'Sedan / Hatchback', '9+', 25), 19000);
     assert.equal(getMonthlyPackagePriceCents('business-standard', 'Sedan / Hatchback', '3-5', 7), undefined);
-    assert.equal(getMonthlyPackageTotalCents('business-standard', 'Sedan / Hatchback', '6-8', 7), 154000);
+    assert.equal(getMonthlyPackageTotalCents('business-standard', 'Sedan / Hatchback', '6-8', 7), undefined);
+    assert.equal(getMonthlyPackageTotalCents('business-standard', 'Sedan / Hatchback', '6-8', 7, '1-months'), 154000);
     assert.equal(getMonthlyPackageTotalCents('business-standard', 'Sedan / Hatchback', '6-8', 7, '3-months'), 462000);
     assert.equal(getMonthlyPackagePriceCents('private-standard', 'Sedan / Hatchback'), 42000);
     assert.equal(getMonthlyPackageTotalCents('private-standard', 'Sedan / Hatchback', '', 1, '3-months'), 116000);
@@ -846,6 +847,43 @@ test('manager booking details show only the requested fields in order', async ()
     assert.ok(html.includes('<dt>Vehicle make and model</dt><dd>Renault Kiger</dd>'));
     assert.ok(html.includes('<dt>Customer Vehicle</dt><dd>SUV / Bakkie</dd>'));
     assert.equal(labels.filter((label) => label === 'Booking reference').length, 1);
+});
+
+test('manager labels monthly contracts from recorded terms and never defaults missing terms to one month', async () => {
+    const res = response();
+    await promoManagerHandler({ method: 'GET', headers: { accept: 'text/html' } }, res);
+    const script = res.body.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const labelStart = script.indexOf('function purchaseTypeLabel(record)');
+    const labelEnd = script.indexOf('function normalizeSearch(', labelStart);
+    const context = vm.createContext({
+        escapeHtml: (value) => String(value ?? ''),
+        requestDisplayValue: (value) => String(value ?? '—'),
+        whatsAppButton: () => '',
+        binIcon: '',
+    });
+    vm.runInContext(`${script.slice(labelStart, labelEnd)}\nthis.purchaseTypeLabel = purchaseTypeLabel;`, context);
+    assert.equal(context.purchaseTypeLabel({ packageId: 'private-standard', contractOption: '1-months' }), 'Private: Standard - 1 month');
+    assert.equal(context.purchaseTypeLabel({ packageId: 'private-standard', contractOption: '3-months' }), 'Private: Standard - 3 months');
+    assert.equal(context.purchaseTypeLabel({ packageId: 'business-standard', contractOption: '6-months' }), 'Business: Standard - 6 months');
+    assert.equal(context.purchaseTypeLabel({ packageId: 'private-standard' }), 'Private: Standard - Contract duration unverified');
+    assert.equal(context.purchaseTypeLabel({ packageId: 'business-standard', contractOption: '12-months' }), 'Business: Standard - 12 months');
+
+    const cardStart = script.indexOf('function requestDisplayValue(');
+    const cardEnd = script.indexOf('function renderBookingRequests()', cardStart);
+    vm.runInContext(`${script.slice(cardStart, cardEnd)}\nthis.renderRequestCard = renderBookingRequestCard;`, context);
+    const html = context.renderRequestCard({
+        id: 'monthly-request',
+        reference: 'REF123',
+        status: 'confirmed',
+        publicStatus: 'Confirmed',
+        booking: {
+            purchaseType: 'monthly',
+            contractOption: '3-months',
+            packageId: 'private-standard',
+            customer: { firstName: 'Test', surname: 'Client' },
+        },
+    });
+    assert.match(html, /Private: Standard - 3 months/);
 });
 
 test('manager deactivation and permanent deletion require an explicit yes', async () => {

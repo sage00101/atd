@@ -243,6 +243,54 @@ test('paid package provisioning grants term credits minus the initial website wa
     }
 });
 
+test('monthly entitlements reject a missing contract term instead of assuming one month', async () => {
+    values.clear();
+    const booking = {
+        purchaseType: 'monthly', reference: 'MISSING-TERM', amountCents: 42000,
+        paidAt: new Date().toISOString(), packageId: 'private-standard',
+        vehicleType: 'Sedan / Hatchback',
+        customer: { firstName: 'Test', surname: 'Customer', email: 'monthly-test@example.test', mobile: '0712345678' },
+    };
+
+    await assert.rejects(
+        provisionMonthlyEntitlementFromPaidPurchase(booking),
+        /invalid contract duration/,
+    );
+    await assert.rejects(
+        createMonthlyEntitlement({
+            firstName: 'Test', surname: 'Customer', email: 'monthly-test@example.test',
+            customerPhone: '0712345678', clientType: 'private', packageTier: 'standard',
+            vehicleType: 'Sedan / Hatchback', validFrom: '2026-12-01',
+        }),
+        /valid contract duration/,
+    );
+    assert.equal(values.size, 0);
+
+    const existing = {
+        id: 'missing-term-client',
+        email: 'monthly-test@example.test',
+        packageId: 'private-standard',
+        clientType: 'private',
+        packageTier: 'standard',
+        monthlyAllowance: 2,
+        validFrom: '2026-12-01',
+        validUntil: '2026-12-31',
+        creditsAvailable: 2,
+        creditsReserved: 0,
+    };
+    values.set(`promo:monthly:entitlement:${existing.id}`, existing);
+    await assert.rejects(
+        recordMonthlyEntitlementPayment({
+            entitlementId: existing.id,
+            paymentReference: 'MANUAL-MISSING-TERM',
+            amountCents: 42000,
+            paymentDate: '2026-12-01',
+        }),
+        /Choose a valid contract duration/,
+    );
+    assert.equal((await redis.get(`promo:monthly:entitlement:${existing.id}`)).creditsAvailable, 2);
+});
+
 test('repeat paid purchases remain pending and retain only an active existing code on retries', async () => {
     values.clear();
     const booking = {

@@ -430,9 +430,9 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
     <label class="field-label">Package level<select class="manager-select" name="packageTier" required><option value="standard">Standard · 2 washes per calendar month</option><option value="premium">Premium · 4 washes per calendar month</option></select></label>
     <label class="field-label">Vehicle category<select class="manager-select" name="vehicleType" required><option value="">Choose vehicle…</option><option>Sedan / Hatchback</option><option>SUV / Bakkie</option><option>Minibus / Van</option></select></label>
     <div class="field-label field-full">Contract length
-      <input id="monthlyContractOption" name="contractOption" type="hidden" value="1-months">
+      <input id="monthlyContractOption" name="contractOption" type="hidden" value="">
       <div id="monthlyContractTabs" class="promo-tabs" role="tablist" aria-label="Contract length" style="margin:6px 0 0">
-        <button class="promo-tab" type="button" role="tab" data-contract="1-months" aria-selected="true">1 month contract</button>
+        <button class="promo-tab" type="button" role="tab" data-contract="1-months" aria-selected="false">1 month contract</button>
         <button class="promo-tab" type="button" role="tab" data-contract="3-months" aria-selected="false">3 month contract</button>
       </div>
       <span id="monthlyContractHint" class="hint"></span>
@@ -478,7 +478,7 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
       <button id="paymentClose" class="dialog-close" type="button" aria-label="Close payment form">×</button>
       <h2>Record payment</h2>
       <p>Save the payment and email the customer a newly generated access code.</p>
-      <label class="field-label">Paid contract term<select id="paymentContractOption" class="manager-select" required><option value="1-months">1 month</option><option value="3-months">3 months</option></select></label>
+      <label class="field-label">Paid contract term<select id="paymentContractOption" class="manager-select" required><option value="">Choose paid contract term…</option><option value="1-months">1 month</option><option value="3-months">3 months</option></select></label>
       <label class="field-label">Amount paid (R)<input id="paymentAmount" class="manager-input" type="number" min="0.01" step="0.01" inputmode="decimal" required></label>
       <label class="field-label">Payment date<input id="paymentDate" class="manager-input" type="date" required></label>
       <label class="field-label">Payment reference <span class="optional">(optional)</span><input id="paymentReference" class="manager-input" maxlength="120" placeholder="Receipt, bank or card reference"></label>
@@ -498,7 +498,7 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
       <label class="field-label">Package type<select id="packageChangeClientType" class="manager-select" required><option value="private">Private Client</option><option value="business">Business / Fleet / Family</option></select></label>
       <label class="field-label">Package level<select id="packageChangePackageTier" class="manager-select" required><option value="standard">Standard · 2 washes per calendar month</option><option value="premium">Premium · 4 washes per calendar month</option></select></label>
       <label class="field-label">Vehicle category<select id="packageChangeVehicleType" class="manager-select" required><option value="">Choose vehicle…</option><option>Sedan / Hatchback</option><option>SUV / Bakkie</option><option>Minibus / Van</option></select></label>
-      <label class="field-label">New contract term<select id="packageChangeContractOption" class="manager-select" required><option value="1-months">1 month</option><option value="3-months">3 months</option></select></label>
+      <label class="field-label">New contract term<select id="packageChangeContractOption" class="manager-select" required><option value="">Choose new contract term…</option><option value="1-months">1 month</option><option value="3-months">3 months</option></select></label>
       <label class="field-label">Amount paid (R)<input id="packageChangeAmount" class="manager-input" type="number" min="0.01" step="0.01" inputmode="decimal" required></label>
       <label class="field-label">Payment date<input id="packageChangeDate" class="manager-input" type="date" required></label>
       <label class="field-label">Payment reference <span class="optional">(optional)</span><input id="packageChangeReference" class="manager-input" maxlength="120" placeholder="Receipt, bank or card reference"></label>
@@ -1088,9 +1088,10 @@ function purchaseTypeLabel(record){
   if(!packageTier){
     packageTier=packageId.includes('premium')?'premium':'standard';
   }
-  const months=Number(String(record.contractOption||'1-months').match(/^(\d+)-months?$/)?.[1])||1;
+  const months=Number(String(record.contractOption||'').match(/^(1|3|6|12)-months?$/)?.[1]);
   const group=clientType==='business'?'Business':'Private';
   const tier=packageTier==='premium'?'Premium':'Standard';
+  if(!months)return group+': '+tier+' - Contract duration unverified';
   return group+': '+tier+' - '+months+' month'+(months===1?'':'s');
 }
 function normalizeSearch(value){
@@ -1238,12 +1239,14 @@ function computeContractEnd(from,months){
   return end.toISOString().slice(0,10);
 }
 function setMonthlyContract(value,{updateEnd=true}={}){
-  const months=value==='3-months'?3:1;
-  monthlyContractOption.value=months+'-months';
+  const months=value==='1-months'?1:value==='3-months'?3:0;
+  monthlyContractOption.value=months?months+'-months':'';
   document.querySelectorAll('#monthlyContractTabs .promo-tab').forEach(tab=>tab.setAttribute('aria-selected',String(tab.dataset.contract===monthlyContractOption.value)));
   const allowance=monthlyAllowanceFor();
-  monthlyContractHint.textContent=months+' month'+(months===1?'':'s')+' · '+(allowance*months)+' wash credits granted now · booking cap '+allowance+' per calendar month';
-  if(updateEnd&&monthlyForm.elements.validFrom.value)monthlyForm.elements.validUntil.value=computeContractEnd(monthlyForm.elements.validFrom.value,months);
+  monthlyContractHint.textContent=months
+    ?months+' month'+(months===1?'':'s')+' · '+(allowance*months)+' wash credits granted now · booking cap '+allowance+' per calendar month'
+    :'Choose the contract duration from the original purchase or contract.';
+  if(updateEnd&&months&&monthlyForm.elements.validFrom.value)monthlyForm.elements.validUntil.value=computeContractEnd(monthlyForm.elements.validFrom.value,months);
 }
 function resetMonthlyForm(){
   monthlyForm.reset();
@@ -1252,7 +1255,7 @@ function resetMonthlyForm(){
   const now=new Date();
   monthlyForm.elements.validFrom.value=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
   document.querySelectorAll('#monthlyContractTabs .promo-tab').forEach(tab=>tab.disabled=false);
-  setMonthlyContract('1-months');
+  setMonthlyContract('');
   document.getElementById('monthlyFormTitle').textContent='Create monthly entitlement';
   monthlySubmit.textContent='Save client';
   monthlyCancel.hidden=false;
@@ -1278,9 +1281,11 @@ function editMonthlyEntitlement(record){
   monthlyForm.elements.vehicleType.value=record.vehicleType||'';
   monthlyForm.elements.validFrom.value=record.validFrom;
   monthlyForm.elements.validUntil.value=record.validUntil||'';
-  monthlyContractOption.value=record.contractOption||'1-months';
+  monthlyContractOption.value=record.contractOption||'';
   document.querySelectorAll('#monthlyContractTabs .promo-tab').forEach(tab=>{tab.disabled=true;tab.setAttribute('aria-selected',String(tab.dataset.contract===monthlyContractOption.value));});
-  monthlyContractHint.textContent='Contract length is fixed for existing clients. Use Record payment or New Package to add a term.';
+  monthlyContractHint.textContent=record.contractOption
+    ?'Contract length is fixed for existing clients. Use Record payment or New Package to add a term.'
+    :'Contract duration is unrecorded. Verify the original purchase before changing it.';
   document.getElementById('monthlyFormTitle').textContent='Edit monthly entitlement';
   monthlySubmit.textContent='Save changes';
   monthlyForm.scrollIntoView({behavior:'smooth',block:'start'});
@@ -1321,7 +1326,7 @@ function openPackageChangeDialog(recordId=''){
     packageChangeClientType.value=record.clientType;
     packageChangePackageTier.value=record.packageTier;
     packageChangeVehicleType.value=record.vehicleType||'';
-    packageChangeContractOption.value='1-months';
+    packageChangeContractOption.value='';
   }
   syncPackageChangeTierOptions();
   refreshPackageChangeEligibility();
@@ -1334,7 +1339,7 @@ packageChangeClient.addEventListener('change',()=>{
     packageChangePackageTier.value=record.packageTier;
     packageChangeVehicleType.value=record.vehicleType||'';
   }
-  packageChangeContractOption.value='1-months';
+  packageChangeContractOption.value='';
   syncPackageChangeTierOptions();
   refreshPackageChangeEligibility();
 });
@@ -1347,10 +1352,16 @@ document.getElementById('packageChangeCancel').addEventListener('click',()=>pack
 packageChangeDialog.addEventListener('close',()=>packageChangeForm.reset());
 monthlyForm.addEventListener('submit',async event=>{
   event.preventDefault();
+  const id=document.getElementById('monthlyId').value;
+  if(!id&&!monthlyContractOption.value){
+    setStatus('Choose the contract duration from the original purchase or contract.','error');
+    showNotice(monthlyFormNotice,'Choose the contract duration from the original purchase or contract.','error');
+    document.getElementById('monthlyContractTabs').querySelector('.promo-tab').focus();
+    return;
+  }
   monthlySubmit.disabled=true;
   setStatus('Saving monthly entitlement…');
   showNotice(monthlyFormNotice,'Saving…');
-  const id=document.getElementById('monthlyId').value;
   const payload=Object.fromEntries(new FormData(monthlyForm).entries());
   try{
     const result=await monthlyRequest(id?'PUT':'POST',id?{...payload,id}:{...payload});
@@ -1419,7 +1430,7 @@ async function handleMonthlyCardAction(event){
       selectedPaymentEntitlementId=record.id;
       paymentForm.reset();
       paymentDate.value=localToday();
-      paymentContractOption.value=['1-months','3-months'].includes(record.contractOption)?record.contractOption:'1-months';
+      paymentContractOption.value='';
       paymentDialog.showModal();
       paymentAmount.focus();
       return;
