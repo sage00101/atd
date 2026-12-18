@@ -703,6 +703,15 @@ function validateEntitlementInput(input, { allowLegacyTerm = false } = {}) {
     return details;
 }
 
+function validateContractAmountPaidCents(value) {
+    if (value === undefined || value === null || value === '') return null;
+    const amountCents = Number(value);
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+        throw new Error('Enter a valid contract amount paid greater than zero, or leave it blank.');
+    }
+    return amountCents;
+}
+
 export const MONTHLY_VEHICLE_TYPES = ['Sedan / Hatchback', 'SUV / Bakkie', 'Minibus / Van'];
 
 async function migrateLegacyReservations(id) {
@@ -790,6 +799,7 @@ export async function getMonthlyPromoForCode(code) {
 
 export async function createMonthlyEntitlement(input) {
     const validated = validateEntitlementInput({ ...input, requireSeparateName: true });
+    const contractAmountPaidCents = validateContractAmountPaidCents(input?.contractAmountPaidCents);
     const contractMonths = getAvailableMonthlyContractMonths(
         validated.contractOption,
         `${validated.clientType}-${validated.packageTier}`,
@@ -806,6 +816,7 @@ export async function createMonthlyEntitlement(input) {
     const entitlement = {
         id,
         ...details,
+        contractAmountPaidCents,
         code,
         currentCodeDigest: digest(code),
         codeDigests: [digest(code)],
@@ -1387,12 +1398,18 @@ export async function updateMonthlyEntitlement(id, input) {
     const savedStatusReason = statusChanged
         ? deactivationReason
         : deactivationReason || existing.deactivationReason || '';
+    const contractAmountPaidCents = input?.contractAmountPaidCents === undefined
+        ? existing.contractAmountPaidCents ?? null
+        : validateContractAmountPaidCents(input.contractAmountPaidCents);
     const replaceCode = input?.replaceCode === true;
     const revokeCodes = existing.active && !active;
     const code = replaceCode ? await createUniqueCode() : existing.code;
     const now = new Date().toISOString();
     const changedFields = ['customerName', 'firstName', 'surname', 'email', 'customerPhone', 'businessName', 'clientType', 'packageTier', 'validFrom', 'validUntil']
         .filter((field) => details[field] !== existing[field]);
+    if (contractAmountPaidCents !== (existing.contractAmountPaidCents ?? null)) {
+        changedFields.push('contractAmountPaidCents');
+    }
     if (active !== existing.active) changedFields.push('active');
     if (archived !== existing.archived) changedFields.push('archived');
     if (replaceCode) changedFields.push('code');
@@ -1401,6 +1418,7 @@ export async function updateMonthlyEntitlement(id, input) {
         const from = existing[field] ?? null;
         const to = field === 'active' ? active
             : field === 'archived' ? archived
+                : field === 'contractAmountPaidCents' ? contractAmountPaidCents
                 : details[field];
         return [field, { from, to: to ?? null }];
     }));
@@ -1417,6 +1435,7 @@ export async function updateMonthlyEntitlement(id, input) {
     const next = {
         ...existing,
         ...details,
+        contractAmountPaidCents,
         billingAnchor: details.validFrom !== existing.validFrom
             ? details.validFrom
             : existing.billingAnchor || details.validFrom,

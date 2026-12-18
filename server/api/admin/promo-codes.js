@@ -196,6 +196,8 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
 /* ---------- forms ---------- */
 .manager-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 16px;padding:22px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(180deg,#fff,#fbfcfb)}
 .field-full{grid-column:1/-1}
+.manager-form .contract-amount-field{grid-column:1/-1;min-width:0;white-space:nowrap}
+.manager-form .contract-amount-field .manager-input{display:block;width:100%;min-width:0}
 .monthly-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;margin:22px 0 14px}
 .monthly-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,370px),1fr));gap:16px}
 .booking-requests-toolbar{display:flex;align-items:end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:18px 0}
@@ -242,9 +244,10 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
 .entitlement-code code{min-width:0;overflow-wrap:anywhere;color:var(--accent);font:700 13.5px/1.3 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;letter-spacing:.05em}
 .entitlement-code button{flex:0 0 auto;padding:7px 12px;border:1px solid var(--line-2);border-radius:8px;background:rgba(255,255,255,.06);color:var(--ink);font-size:11.5px;font-weight:700;transition:background .15s,border-color .15s}
 .entitlement-code button:hover{background:var(--accent-soft);border-color:rgba(95,224,122,.45);color:var(--accent)}
-.usage-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:14px}
-.usage-cell{padding:11px 8px;border:1px solid var(--line);border-radius:11px;background:#f5f8f5;text-align:center}
-.usage-cell strong{display:block;font-size:20px;font-weight:750;color:var(--ink);letter-spacing:-.02em}
+.usage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,96px),1fr));gap:8px;margin-top:14px}
+.usage-cell{min-width:0;padding:11px 8px;border:1px solid var(--line);border-radius:11px;background:#f5f8f5;text-align:center}
+.usage-cell strong{display:block;font-size:clamp(15px,2vw,20px);font-weight:750;color:var(--ink);letter-spacing:-.02em;overflow-wrap:anywhere}
+.usage-cell.amount-cell strong{font-size:clamp(14px,1.7vw,19px);font-variant-numeric:tabular-nums}
 .usage-cell span{display:block;margin-top:4px;color:var(--muted);font-size:10px;line-height:1.35}
 .entitlement-actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:16px}
 .entitlement-actions button{flex:1 1 auto;padding:9px 11px;border:1px solid var(--line-2);border-radius:9px;background:rgba(255,255,255,.04);color:var(--ink-2);font-size:11.5px;font-weight:700;transition:background .15s,border-color .15s,color .15s}
@@ -439,6 +442,8 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
     </div>
     <label class="field-label">Active from<input class="manager-input" name="validFrom" type="date" required></label>
     <label class="field-label">Active until <span class="optional">(auto-filled from contract; adjust if needed)</span><input class="manager-input" name="validUntil" type="date"></label>
+    <label class="field-label contract-amount-field">Contract amount paid (R) <span class="optional">(optional)</span><input class="manager-input" name="contractAmountPaid" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Leave blank if unknown"></label>
+    <p class="hint field-full">Optional display value only. Enter or update it when the paid contract amount is known; this does not add or change a payment record.</p>
     <div class="field-full manager-form-actions">
       <button id="monthlySubmit" type="submit">Save client</button>
       <button id="monthlyCancel" class="secondary" type="button">Cancel</button>
@@ -1103,6 +1108,8 @@ function purchaseTypeLabel(record){
   return group+': '+tier+' - '+months+' month'+(months===1?'':'s');
 }
 function latestContractPaidAmount(record){
+  const contractAmountCents=Number(record.contractAmountPaidCents);
+  if(Number.isSafeInteger(contractAmountCents)&&contractAmountCents>0)return formatZar(contractAmountCents);
   const latestPayment=Array.isArray(record.paymentHistory)?record.paymentHistory[0]:null;
   const amountCents=Number(latestPayment?.amountCents);
   return Number.isSafeInteger(amountCents)&&amountCents>0?formatZar(amountCents):'Not recorded';
@@ -1170,7 +1177,7 @@ function renderEntitlementCard(record){
     '<details class="account-collapse"><summary aria-label="Expand or collapse account"></summary><div class="account-collapse-body">'+
     '<p class="entitlement-meta">'+escapeHtml(record.businessName||'')+(record.businessName?'<br>':'')+'<strong>Purchase type:</strong> '+escapeHtml(purchaseTypeLabel(record))+'<br>'+escapeHtml(dateRange)+(record.contractOption?'<br>'+escapeHtml(record.contractOption)+' contract':'')+'</p>'+
     codeBlock+(additionalCodes?'<details class="entitlement-history"><summary>Other account codes ('+(record.codes.length-1)+')</summary><ul class="history-list">'+additionalCodes+'</ul></details>':'')+
-    '<div class="usage-grid"><div class="usage-cell"><strong>'+record.creditsAvailable+'</strong><span>Available wash credits</span></div><div class="usage-cell"><strong>'+record.monthlyAllowance+'</strong><span>Booking cap · '+escapeHtml(formatMonth(record.period))+'</span></div><div class="usage-cell"><strong>'+record.used+'</strong><span>Used this month'+(record.reserved?' · '+record.reserved+' pending':'')+'</span></div><div class="usage-cell"><strong>'+record.periodRemaining+'</strong><span>Booking slots left this month</span></div><div class="usage-cell"><strong>'+escapeHtml(latestContractPaidAmount(record))+'</strong><span>Latest contract amount paid</span></div></div>'+
+    '<div class="usage-grid"><div class="usage-cell"><strong>'+record.creditsAvailable+'</strong><span>Available wash credits</span></div><div class="usage-cell"><strong>'+record.monthlyAllowance+'</strong><span>Booking cap · '+escapeHtml(formatMonth(record.period))+'</span></div><div class="usage-cell"><strong>'+record.used+'</strong><span>Used this month'+(record.reserved?' · '+record.reserved+' pending':'')+'</span></div><div class="usage-cell"><strong>'+record.periodRemaining+'</strong><span>Booking slots left this month</span></div><div class="usage-cell amount-cell"><strong>'+escapeHtml(latestContractPaidAmount(record))+'</strong><span>Contract amount paid</span></div></div>'+
     '<p class="hint" style="margin:8px 0 0">Calendar month: '+escapeHtml(record.period)+' to '+escapeHtml(record.periodEnd||'')+' · unused credits roll over and do not expire.</p>'+
     '<div class="entitlement-actions">'+actions+'</div>'+
     '<details class="entitlement-history"><summary>Booking, payment, access and audit history ('+((record.history||[]).length+(record.paymentHistory||[]).length+(record.codeHistory||[]).length+(record.distributionHistory||[]).length+(record.auditHistory||[]).length)+')</summary><ul class="history-list">'+(usageHistory||'<li>No confirmed monthly wash bookings yet.</li>')+paymentHistory+codeHistory+emailHistory+auditHistory+(record.deactivationReason?'<li>Current status reason: '+escapeHtml(record.deactivationReason)+'</li>':'')+'</ul></details>'+
@@ -1294,6 +1301,9 @@ function editMonthlyEntitlement(record){
   monthlyForm.elements.vehicleType.value=record.vehicleType||'';
   monthlyForm.elements.validFrom.value=record.validFrom;
   monthlyForm.elements.validUntil.value=record.validUntil||'';
+  monthlyForm.elements.contractAmountPaid.value=Number.isSafeInteger(Number(record.contractAmountPaidCents))&&Number(record.contractAmountPaidCents)>0
+    ?(Number(record.contractAmountPaidCents)/100).toFixed(2)
+    :'';
   monthlyContractOption.value=record.contractOption||'';
   document.querySelectorAll('#monthlyContractTabs .promo-tab').forEach(tab=>{tab.disabled=true;tab.setAttribute('aria-selected',String(tab.dataset.contract===monthlyContractOption.value));});
   monthlyContractHint.textContent=record.contractOption
@@ -1376,6 +1386,9 @@ monthlyForm.addEventListener('submit',async event=>{
   setStatus('Saving monthly entitlement…');
   showNotice(monthlyFormNotice,'Saving…');
   const payload=Object.fromEntries(new FormData(monthlyForm).entries());
+  const contractAmountValue=String(payload.contractAmountPaid||'').trim();
+  payload.contractAmountPaidCents=contractAmountValue?Math.round(Number(contractAmountValue)*100):null;
+  delete payload.contractAmountPaid;
   try{
     const result=await monthlyRequest(id?'PUT':'POST',id?{...payload,id}:{...payload});
     resetMonthlyForm();

@@ -32,6 +32,13 @@ const redis = {
         if (script.includes("entitlement.creditsAvailable ~= nil and entitlement.creditsReserved ~= nil")) {
             return ['OK', values.get(keys[0])];
         }
+        if (script.includes("return 'ID_EXISTS'")) {
+            const entitlement = JSON.parse(args[0]);
+            values.set(keys[0], entitlement);
+            values.set(keys[2], args[1]);
+            values.set(keys[3], args[1]);
+            return 'OK';
+        }
         if (script.includes("local nextRecord = cjson.decode(ARGV[1])")) {
             if (beforeUpdate) {
                 beforeUpdate();
@@ -241,6 +248,56 @@ test('paid package provisioning grants term credits minus the initial website wa
             assert.equal(result.emailStatus, 'accepted');
         }
     }
+});
+
+test('optional contract amount can be saved without altering payment history or credits', async () => {
+    values.clear();
+    const created = await createMonthlyEntitlement({
+        firstName: 'Manual',
+        surname: 'Client',
+        email: 'manual-amount@example.test',
+        customerPhone: '0712345678',
+        clientType: 'private',
+        packageTier: 'standard',
+        vehicleType: 'Sedan / Hatchback',
+        contractOption: '1-months',
+        validFrom: '2026-12-01',
+        contractAmountPaidCents: 31500,
+    });
+    assert.equal(created.contractAmountPaidCents, 31500);
+
+    const paid = await provisionMonthlyEntitlementFromPaidPurchase({
+        purchaseType: 'monthly',
+        reference: 'AMOUNT-PRESERVE-1',
+        amountCents: 42000,
+        paidAt: new Date().toISOString(),
+        contractOption: '1-months',
+        packageId: 'private-standard',
+        vehicleType: 'Sedan / Hatchback',
+        bookingDate: '2026-12-01',
+        customer: {
+            firstName: 'Paid',
+            surname: 'Client',
+            email: 'paid-amount@example.test',
+            mobile: '0712345678',
+            registration: 'ABC123',
+        },
+    });
+    const originalCredits = paid.entitlement.creditsAvailable;
+    const originalPayments = structuredClone(paid.entitlement.paymentHistory);
+    const updated = await updateMonthlyEntitlement(paid.entitlement.id, { contractAmountPaidCents: 42000 });
+    assert.equal(updated.contractAmountPaidCents, 42000);
+    assert.equal(updated.creditsAvailable, originalCredits);
+    assert.deepEqual(updated.paymentHistory, originalPayments);
+
+    const cleared = await updateMonthlyEntitlement(paid.entitlement.id, { contractAmountPaidCents: null });
+    assert.equal(cleared.contractAmountPaidCents, null);
+    assert.equal(cleared.creditsAvailable, originalCredits);
+    assert.deepEqual(cleared.paymentHistory, originalPayments);
+    await assert.rejects(
+        updateMonthlyEntitlement(paid.entitlement.id, { contractAmountPaidCents: 0 }),
+        /valid contract amount paid/,
+    );
 });
 
 test('monthly entitlements reject a missing contract term instead of assuming one month', async () => {

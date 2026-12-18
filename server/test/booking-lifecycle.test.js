@@ -927,6 +927,11 @@ test('manager labels monthly contracts from recorded terms and never defaults mi
         binIcon: '',
     });
     vm.runInContext(`${script.slice(labelStart, labelEnd)}\nthis.purchaseTypeLabel = purchaseTypeLabel;`, context);
+    assert.equal(context.latestContractPaidAmount({ contractAmountPaidCents: 58500 }), 'R585.00');
+    assert.equal(
+        context.latestContractPaidAmount({ contractAmountPaidCents: null, paymentHistory: [{ amountCents: 32400 }] }),
+        'R324.00',
+    );
     assert.equal(context.latestContractPaidAmount({ paymentHistory: [{ amountCents: 32400 }] }), 'R324.00');
     assert.equal(context.latestContractPaidAmount({ paymentHistory: [] }), 'Not recorded');
     assert.equal(context.purchaseTypeLabel({ packageId: 'private-standard', contractOption: '1-months' }), 'Private: Standard - 1 month');
