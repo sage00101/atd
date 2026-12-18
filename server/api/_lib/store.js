@@ -10,6 +10,8 @@ export const PENDING_BOOKING_TTL_SECONDS = 60 * 60 * 24 * 5; // 5 days — aband
 const CONFIRMED_BOOKING_TTL_SECONDS = 60 * 60 * 24 * 365; // 1 year — keep the slot blocked long-term
 const DATE_INDEX_TTL_SECONDS = 60 * 60 * 24 * 90; // 90 days — bookings are never made further out than this
 const WEBHOOK_DEDUPE_TTL_SECONDS = 60 * 60 * 24 * 3; // 3 days — longer than Yoco's retry window
+const PAID_BOOKING_SMS_TTL_SECONDS = 60 * 60 * 24 * 365;
+const PAID_BOOKING_SMS_CLAIM_TTL_SECONDS = 60 * 5;
 const PROMO_BATCH_KEY = 'promo:shared:active-batch';
 const PROMO_RESERVATION_TTL_SECONDS = 60 * 60;
 const REFERENCE_TTL_SECONDS = 60 * 60 * 24 * 365; // 1 year — matches confirmed-booking retention
@@ -88,6 +90,21 @@ return 1
 const REMOVE_STALE_SLOT_INDEX_SCRIPT = `
 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
 return redis.call('SREM', KEYS[2], ARGV[1])
+`;
+const COMPLETE_PAID_BOOKING_SMS_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local claim = cjson.decode(raw)
+if claim.status ~= 'sending' or claim.token ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+`;
+const RELEASE_PAID_BOOKING_SMS_CLAIM_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local claim = cjson.decode(raw)
+if claim.status ~= 'sending' or claim.token ~= ARGV[1] then return 0 end
+return redis.call('DEL', KEYS[1])
 `;
 
 /** Generates a reference number and atomically claims it, retrying on the astronomically rare collision. */
@@ -589,6 +606,48 @@ export async function hasProcessedWebhook(webhookId) {
 
 export async function markWebhookProcessed(webhookId) {
     await redis.set(`webhook:processed:${webhookId}`, 1, { ex: WEBHOOK_DEDUPE_TTL_SECONDS });
+}
+
+export async function claimPaidBookingSms(reference) {
+    const bookingReference = String(reference || '').trim();
+    if (!bookingReference) throw new Error('Paid booking reference is required for the SMS claim.');
+    const key = `booking:paid-sms:${bookingReference}`;
+    const token = crypto.randomUUID();
+    const claim = {
+        status: 'sending',
+        token,
+        claimedAt: new Date().toISOString(),
+    };
+    const result = await redis.set(key, claim, { nx: true, ex: PAID_BOOKING_SMS_CLAIM_TTL_SECONDS });
+    if (result === 'OK') return { status: 'claimed', token };
+    const existing = await redis.get(key);
+    return existing?.status === 'sent'
+        ? { status: 'sent' }
+        : { status: 'in_progress' };
+}
+
+export async function markPaidBookingSmsSent(reference, token, messageId) {
+    const bookingReference = String(reference || '').trim();
+    if (!bookingReference || !token || !messageId) {
+        throw new Error('Paid booking reference, SMS claim and provider message id are required.');
+    }
+    const sent = {
+        status: 'sent',
+        messageId: String(messageId),
+        sentAt: new Date().toISOString(),
+    };
+    const result = await redis.eval(COMPLETE_PAID_BOOKING_SMS_SCRIPT, [
+        `booking:paid-sms:${bookingReference}`,
+    ], [token, JSON.stringify(sent), String(PAID_BOOKING_SMS_TTL_SECONDS)]);
+    if (Number(result) !== 1) throw new Error('Paid booking SMS claim expired before delivery was recorded.');
+}
+
+export async function releasePaidBookingSmsClaim(reference, token) {
+    const bookingReference = String(reference || '').trim();
+    if (!bookingReference || !token) return;
+    await redis.eval(RELEASE_PAID_BOOKING_SMS_CLAIM_SCRIPT, [
+        `booking:paid-sms:${bookingReference}`,
+    ], [token]);
 }
 
 // ---------------------------------------------------------------------------

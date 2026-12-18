@@ -1,3 +1,5 @@
+import { getMonthlyContractMonths } from '../../../shared/monthly-contract.js';
+
 const DEFAULT_API_BASE = 'https://sms1.smsmessenger.co.za/app/api/rest/v1';
 const DEFAULT_BUSINESS_SMS = '+27733069217';
 
@@ -190,5 +192,42 @@ export async function sendBookingRequestSms(request) {
         message: buildBookingRequestSmsText(request),
         campaign: 'Booking requests',
         dataField: request.reference,
+    });
+}
+
+export function buildPaidBookingSmsText(booking) {
+    const reference = String(booking?.reference || '').trim();
+    const customer = booking?.customer || {};
+    const firstName = String(customer.firstName || '').replace(/[\r\n]+/g, ' ').trim();
+    const surname = String(customer.surname || '').replace(/[\r\n]+/g, ' ').trim();
+    const vehicleType = String(booking?.vehicleType || '').replace(/[\r\n]+/g, ' ').trim();
+    const amountCents = Number(booking?.amountCents);
+    let washType = String(booking?.packageName || '').replace(/[\r\n]+/g, ' ').trim();
+    if (booking?.purchaseType === 'monthly') {
+        const clientType = booking.monthlyClientType === 'private'
+            ? 'Private'
+            : booking.monthlyClientType === 'business' ? 'Business' : '';
+        const packageTier = booking.monthlyPackageTier === 'standard'
+            ? 'Standard'
+            : booking.monthlyPackageTier === 'premium' ? 'Premium' : '';
+        const months = getMonthlyContractMonths(booking.contractOption, booking.packageId);
+        if (!clientType || !packageTier || !months) {
+            throw new Error('Monthly paid booking client type, package tier and contract term are required for the SMS.');
+        }
+        washType = `${clientType}: ${packageTier} - ${months} ${months === 1 ? 'month' : 'months'}`;
+    }
+    if (!reference || !firstName || !surname || !washType || !vehicleType
+        || !Number.isSafeInteger(amountCents) || amountCents <= 0) {
+        throw new Error('Paid booking reference, customer name, wash type, vehicle type and amount are required for the SMS.');
+    }
+    return `PAID — ${reference} — ${firstName} ${surname} — ${washType} — ${vehicleType} — R${(amountCents / 100).toFixed(2)}`;
+}
+
+export function sendBusinessPaidBookingSms(booking) {
+    return sendSms({
+        to: getBusinessSmsNumber(),
+        message: buildPaidBookingSmsText(booking),
+        campaign: 'Paid bookings',
+        dataField: booking.reference,
     });
 }

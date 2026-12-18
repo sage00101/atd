@@ -242,7 +242,7 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
 .entitlement-code code{min-width:0;overflow-wrap:anywhere;color:var(--accent);font:700 13.5px/1.3 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;letter-spacing:.05em}
 .entitlement-code button{flex:0 0 auto;padding:7px 12px;border:1px solid var(--line-2);border-radius:8px;background:rgba(255,255,255,.06);color:var(--ink);font-size:11.5px;font-weight:700;transition:background .15s,border-color .15s}
 .entitlement-code button:hover{background:var(--accent-soft);border-color:rgba(95,224,122,.45);color:var(--accent)}
-.usage-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:14px}
+.usage-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:14px}
 .usage-cell{padding:11px 8px;border:1px solid var(--line);border-radius:11px;background:#f5f8f5;text-align:center}
 .usage-cell strong{display:block;font-size:20px;font-weight:750;color:var(--ink);letter-spacing:-.02em}
 .usage-cell span{display:block;margin-top:4px;color:var(--muted);font-size:10px;line-height:1.35}
@@ -909,6 +909,13 @@ function requestDisplayValue(value){
   if(value===null||value===undefined||value==='') return '—';
   return typeof value==='object'?JSON.stringify(value):String(value);
 }
+function activityAmountPaidLabel(record){
+  const payment=record.activityPayment||{};
+  if(payment.status==='paid'&&Number.isSafeInteger(payment.amountCents))return formatZar(payment.amountCents);
+  if(payment.status==='covered')return 'Covered by monthly contract';
+  if(payment.status==='unpaid')return 'Not paid';
+  return 'Payment unverified';
+}
 function whatsAppButton(id){
   return '<button type="button" data-request-action="whatsapp-approval" data-id="'+escapeHtml(id)+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 11.8a8.5 8.5 0 0 1-12.6 7.4L3.5 20.5l1.3-4.3A8.5 8.5 0 1 1 20.5 11.8Z"/><path d="M8.2 8.2c.3-.4.8-.5 1.1-.1l1 1.5c.2.3.2.6-.1.9l-.6.7a6.1 6.1 0 0 0 3.2 3.2l.7-.6c.3-.3.6-.3.9-.1l1.5 1c.4.3.3.8-.1 1.1-.5.5-1.2.8-1.9.6-2.7-.8-5.8-3.9-6.6-6.6-.2-.7.1-1.4.6-1.9Z"/></svg>Open WhatsApp</button>';
 }
@@ -925,6 +932,7 @@ function renderBookingRequestCard(record,showActions=false){
       ['Booking reference',record.reference],
       ['Purchase type',booking.purchaseType==='monthly'?purchaseTypeLabel(booking):booking.purchaseType],
       ['Payment method',booking.requestedPaymentMethod||booking.paymentMethod],
+      ['Amount paid',activityAmountPaidLabel(record)],
       ['Location',booking.address||customer.address],
       ['Contact mobile',customer.mobile],
       ['Customer email',customer.email],
@@ -944,7 +952,7 @@ function renderBookingRequestCard(record,showActions=false){
       ?'<div class="booking-request-actions">'+whatsAppButton(record.id)+'</div>'
       :'';
     const occurredAt=record.approvedAt||record.declinedAt||record.updatedAt||record.submittedAt;
-    return '<article class="booking-request-card" data-id="'+escapeHtml(record.id)+'"><div class="entitlement-top"><div><h3>'+escapeHtml(identity)+'</h3><p class="booking-request-meta">'+escapeHtml(customer.email||'')+' · '+escapeHtml(record.reference)+'</p></div><span class="top-end"><span class="status-pill">'+escapeHtml(displayStatus||record.status)+'</span>'+(showActions?'':'<button type="button" class="bin-button" data-request-action="delete" data-id="'+escapeHtml(record.id)+'" aria-label="Delete permanently" title="Delete permanently">'+binIcon+'</button>')+'</span></div>'+(showActions?'':'<p class="booking-request-meta">Activity · '+escapeHtml(occurredAt||'')+'</p>')+'<details><summary>Open full request details</summary><dl class="booking-request-details">'+details+'</dl></details>'+actions+whatsappAction+'</article>';
+    return '<article class="booking-request-card" data-id="'+escapeHtml(record.id)+'"><div class="entitlement-top"><div><h3>'+escapeHtml(identity)+'</h3><p class="booking-request-meta">'+escapeHtml(customer.email||'')+' · '+escapeHtml(record.reference)+'</p></div><span class="top-end"><span class="status-pill">'+escapeHtml(displayStatus||record.status)+'</span>'+(showActions?'':'<button type="button" class="bin-button" data-request-action="delete" data-id="'+escapeHtml(record.id)+'" aria-label="Delete permanently" title="Delete permanently">'+binIcon+'</button>')+'</span></div>'+(showActions?'':'<p class="booking-request-meta">Activity · '+escapeHtml(occurredAt||'')+' · Amount paid: '+escapeHtml(activityAmountPaidLabel(record))+'</p>')+'<details><summary>Open full request details</summary><dl class="booking-request-details">'+details+'</dl></details>'+actions+whatsappAction+'</article>';
 }
 function renderBookingRequests(){
   const pending=bookingRequests.filter(record=>record.status==='pending_approval');
@@ -1094,6 +1102,11 @@ function purchaseTypeLabel(record){
   if(!months)return group+': '+tier+' - Contract duration unverified';
   return group+': '+tier+' - '+months+' month'+(months===1?'':'s');
 }
+function latestContractPaidAmount(record){
+  const latestPayment=Array.isArray(record.paymentHistory)?record.paymentHistory[0]:null;
+  const amountCents=Number(latestPayment?.amountCents);
+  return Number.isSafeInteger(amountCents)&&amountCents>0?formatZar(amountCents):'Not recorded';
+}
 function normalizeSearch(value){
   return String(value||'').toLocaleLowerCase('en-ZA').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim();
 }
@@ -1157,7 +1170,7 @@ function renderEntitlementCard(record){
     '<details class="account-collapse"><summary aria-label="Expand or collapse account"></summary><div class="account-collapse-body">'+
     '<p class="entitlement-meta">'+escapeHtml(record.businessName||'')+(record.businessName?'<br>':'')+'<strong>Purchase type:</strong> '+escapeHtml(purchaseTypeLabel(record))+'<br>'+escapeHtml(dateRange)+(record.contractOption?'<br>'+escapeHtml(record.contractOption)+' contract':'')+'</p>'+
     codeBlock+(additionalCodes?'<details class="entitlement-history"><summary>Other account codes ('+(record.codes.length-1)+')</summary><ul class="history-list">'+additionalCodes+'</ul></details>':'')+
-    '<div class="usage-grid"><div class="usage-cell"><strong>'+record.creditsAvailable+'</strong><span>Available wash credits</span></div><div class="usage-cell"><strong>'+record.monthlyAllowance+'</strong><span>Booking cap · '+escapeHtml(formatMonth(record.period))+'</span></div><div class="usage-cell"><strong>'+record.used+'</strong><span>Used this month'+(record.reserved?' · '+record.reserved+' pending':'')+'</span></div><div class="usage-cell"><strong>'+record.periodRemaining+'</strong><span>Booking slots left this month</span></div></div>'+
+    '<div class="usage-grid"><div class="usage-cell"><strong>'+record.creditsAvailable+'</strong><span>Available wash credits</span></div><div class="usage-cell"><strong>'+record.monthlyAllowance+'</strong><span>Booking cap · '+escapeHtml(formatMonth(record.period))+'</span></div><div class="usage-cell"><strong>'+record.used+'</strong><span>Used this month'+(record.reserved?' · '+record.reserved+' pending':'')+'</span></div><div class="usage-cell"><strong>'+record.periodRemaining+'</strong><span>Booking slots left this month</span></div><div class="usage-cell"><strong>'+escapeHtml(latestContractPaidAmount(record))+'</strong><span>Latest contract amount paid</span></div></div>'+
     '<p class="hint" style="margin:8px 0 0">Calendar month: '+escapeHtml(record.period)+' to '+escapeHtml(record.periodEnd||'')+' · unused credits roll over and do not expire.</p>'+
     '<div class="entitlement-actions">'+actions+'</div>'+
     '<details class="entitlement-history"><summary>Booking, payment, access and audit history ('+((record.history||[]).length+(record.paymentHistory||[]).length+(record.codeHistory||[]).length+(record.distributionHistory||[]).length+(record.auditHistory||[]).length)+')</summary><ul class="history-list">'+(usageHistory||'<li>No confirmed monthly wash bookings yet.</li>')+paymentHistory+codeHistory+emailHistory+auditHistory+(record.deactivationReason?'<li>Current status reason: '+escapeHtml(record.deactivationReason)+'</li>':'')+'</ul></details>'+

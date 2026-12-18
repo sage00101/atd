@@ -233,6 +233,27 @@ function publicRequest(request, includeBooking = true) {
     };
 }
 
+function getActivityPaymentSummary(request, paymentBooking) {
+    const booking = request.booking || {};
+    if (booking.bookingType === 'monthly-entitlement' || paymentBooking?.paymentMethod === 'monthly-entitlement') {
+        return { status: 'covered' };
+    }
+    if (!paymentBooking || paymentBooking.reference !== request.reference) {
+        return { status: 'unverified' };
+    }
+    if (paymentBooking.status === 'paid') {
+        const amountCents = Number(paymentBooking.amountCents);
+        if (!Number.isSafeInteger(amountCents) || amountCents < 0) {
+            return { status: 'unverified' };
+        }
+        return { status: 'paid', amountCents };
+    }
+    if (['confirmed_unpaid', 'pending', 'cancelled'].includes(paymentBooking.status)) {
+        return { status: 'unpaid' };
+    }
+    return { status: 'unverified' };
+}
+
 function requestExpiry(request) {
     return request.status === 'pending_approval'
         ? Number(request.requestExpiresAt)
@@ -482,9 +503,14 @@ export async function listBookingRequests() {
         const request = await expireRequestIfNeeded(await redis.get(requestKey(id)));
         if (!request || request.hiddenFromAdmin) return null;
         const visible = publicRequest(request);
+        const paymentKey = request.checkoutId || request.booking?.checkoutId || request.reference;
+        const paymentBooking = paymentKey ? await getBooking(paymentKey) : null;
+        const matchingPaymentBooking = paymentBooking?.reference === request.reference ? paymentBooking : null;
+        visible.activityPayment = getActivityPaymentSummary(request, matchingPaymentBooking);
         if (request.status === 'confirmed' && request.booking?.requestedPaymentMethod === 'onsite') {
-            const booking = await getBooking(request.reference);
-            visible.onsitePaymentStatus = booking?.paymentMethod === 'onsite' ? booking.status : null;
+            visible.onsitePaymentStatus = matchingPaymentBooking?.paymentMethod === 'onsite'
+                ? matchingPaymentBooking.status
+                : null;
         }
         return visible;
     }));

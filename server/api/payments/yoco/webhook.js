@@ -11,9 +11,13 @@ import {
     markVehiclePromoUsed,
     markWebhookProcessed,
     cancelPendingBookingById,
+    claimPaidBookingSms,
+    markPaidBookingSmsSent,
+    releasePaidBookingSmsClaim,
 } from '../../_lib/store.js';
 import { finishPendingBookingCancellation } from '../../_lib/booking-cancellation.js';
 import { provisionMonthlyEntitlementFromPaidPurchase } from '../../_lib/monthly-promos.js';
+import { sendBusinessPaidBookingSms } from '../../_lib/sms.js';
 import {
     findBookingRequestBySlot,
     markBookingRequestConfirmed,
@@ -181,7 +185,9 @@ export default async function handler(req, res) {
         address: pending?.customer?.address,
         monthlyCode: monthlyProvisioning?.monthlyCode || '',
         monthlyPurchaseNeedsReview: monthlyProvisioning?.status === 'needs_manager',
-        receiptIdempotencyKey: monthlyProvisioning ? `monthly-paid-receipt-${paidBooking.reference}` : undefined,
+        receiptIdempotencyKey: monthlyProvisioning
+            ? `monthly-paid-receipt-${paidBooking.reference}`
+            : `online-paid-receipt-${paidBooking.reference}`,
         originalAmountZar: formatZar(originalAmountCents),
         discountZar: discountCents > 0 ? formatZar(discountCents) : null,
         amountZar: formatZar(amountCents),
@@ -191,15 +197,36 @@ export default async function handler(req, res) {
         yocoRef: checkoutId || event.id,
     };
 
+    let monthlyReceiptFailed = false;
     try {
         const result = await sendReceiptEmail(receipt);
         if (monthlyProvisioning && result?.skipped) throw new Error('Monthly purchase receipt email is not configured.');
     } catch (err) {
         console.error('[receipt email failed]', receipt.reference, err);
-        if (monthlyProvisioning) {
-            res.status(503).send('monthly receipt email failed');
+        monthlyReceiptFailed = Boolean(monthlyProvisioning);
+    }
+
+    const smsClaim = await claimPaidBookingSms(paidBooking.reference);
+    if (smsClaim.status === 'in_progress') {
+        res.status(503).send('business payment SMS is already being processed');
+        return;
+    }
+    if (smsClaim.status === 'claimed') {
+        try {
+            const result = await sendBusinessPaidBookingSms(paidBooking);
+            if (result.skipped) throw new Error('Business paid-booking SMS is not configured.');
+            await markPaidBookingSmsSent(paidBooking.reference, smsClaim.token, result.messageId);
+        } catch (error) {
+            await releasePaidBookingSmsClaim(paidBooking.reference, smsClaim.token);
+            console.error('[business paid-booking SMS failed]', paidBooking.reference, error);
+            res.status(503).send('business payment SMS failed');
             return;
         }
+    }
+
+    if (monthlyReceiptFailed) {
+        res.status(503).send('monthly receipt email failed');
+        return;
     }
 
     // Keep the slot durably blocked (booking stays, just flipped to "paid").

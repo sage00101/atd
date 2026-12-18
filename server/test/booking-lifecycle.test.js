@@ -30,7 +30,13 @@ const redis = Object.fromEntries(['get', 'mget', 'set', 'del', 'lrange', 'lpush'
     throw new Error(`Unexpected Redis call: ${name}`);
 }]));
 mock.module('../api/_lib/redis.js', { exports: { redis } });
-const [{ validateBookingRequest, createBookingRequest, acceptBookingRequest, beginBookingContinuation, getBookingRequestByContinuationToken, completeBookingContinuation, resetBookingContinuation, listBookingRequests, cancelBookedSlotRecords }, { getBookedSlotsInRange, reserveBookingSlot, savePendingBooking, getMonthlyPackagePriceCents, getMonthlyPackageTotalCents, markBookingConfirmed, markOnsiteBookingPaid },
+mock.module('../api/_lib/sms.js', { exports: {
+    sendBusinessPaidBookingSms: async () => ({ sent: true, messageId: 'sms-test-message' }),
+    getBusinessSmsNumber: () => '+27821234567',
+    isSmsConfigured: () => false,
+    sendSms: async () => ({ sent: false, skipped: true }),
+} });
+const [{ validateBookingRequest, createBookingRequest, acceptBookingRequest, beginBookingContinuation, getBookingRequestByContinuationToken, completeBookingContinuation, resetBookingContinuation, listBookingRequests, cancelBookedSlotRecords }, { getBookedSlotsInRange, reserveBookingSlot, savePendingBooking, getMonthlyPackagePriceCents, getMonthlyPackageTotalCents, markBookingConfirmed, markOnsiteBookingPaid, claimPaidBookingSms, markPaidBookingSmsSent, releasePaidBookingSmsClaim },
     { default: cancelHandler }, { default: webhookHandler }, { default: calendarHandler }, { default: availabilityHandler },
     { default: promoValidationHandler }, { default: promoManagerHandler }] = await Promise.all([
     import('../api/_lib/booking-approval.js'),
@@ -51,7 +57,12 @@ function installRedisStub(t) {
     const replace = (name, fn) => t.mock.method(redis, name, fn);
     replace('get', async (key) => values.get(key) ?? null);
     replace('mget', async (...keys) => keys.map((key) => values.get(key) ?? null));
-    replace('set', async (key, value, options) => { values.set(key, structuredClone(value)); if (options?.ex) ttls.set(key, options.ex); return 'OK'; });
+    replace('set', async (key, value, options) => {
+        if (options?.nx && values.has(key)) return null;
+        values.set(key, structuredClone(value));
+        if (options?.ex) ttls.set(key, options.ex);
+        return 'OK';
+    });
     replace('del', async (...keys) => { keys.forEach((key) => values.delete(key)); return 1; });
     replace('lrange', async (key) => lists.get(key) || []);
     replace('lpush', async (key, value) => { lists.set(key, [value, ...(lists.get(key) || [])]); });
@@ -60,6 +71,19 @@ function installRedisStub(t) {
     replace('smembers', async (key) => [...(sets.get(key) || [])]);
     replace('exists', async (key) => values.has(key) ? 1 : 0);
     replace('eval', async (script, keys, args) => {
+        if (script.includes("claim.token ~= ARGV[1] then return 0 end") && script.includes("redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])")) {
+            const claim = values.get(keys[0]);
+            if (claim?.status !== 'sending' || claim.token !== args[0]) return 0;
+            values.set(keys[0], JSON.parse(args[1]));
+            ttls.set(keys[0], Number(args[2]));
+            return 1;
+        }
+        if (script.includes("claim.token ~= ARGV[1] then return 0 end") && script.includes("return redis.call('DEL', KEYS[1])")) {
+            const claim = values.get(keys[0]);
+            if (claim?.status !== 'sending' || claim.token !== args[0]) return 0;
+            values.delete(keys[0]);
+            return 1;
+        }
         if (script.includes('booking.confirmedAt = ARGV[1]')) {
             const booking = values.get(keys[0]);
             if (!booking) return ['NOT_FOUND'];
@@ -595,6 +619,22 @@ test('business package uses the selected fleet tier and requires that tier', asy
     await assert.rejects(validateBookingRequest({ ...booking, fleetVehicleCount: 9 }), /valid monthly package and vehicle category/);
 });
 
+test('paid booking SMS claims suppress duplicate notifications and permit retry after release', async (t) => {
+    const db = installRedisStub(t);
+    const first = await claimPaidBookingSms('REF-SMS-1');
+    assert.equal(first.status, 'claimed');
+    const concurrent = await claimPaidBookingSms('REF-SMS-1');
+    assert.equal(concurrent.status, 'in_progress');
+
+    await releasePaidBookingSmsClaim('REF-SMS-1', first.token);
+    const retry = await claimPaidBookingSms('REF-SMS-1');
+    assert.equal(retry.status, 'claimed');
+    await markPaidBookingSmsSent('REF-SMS-1', retry.token, 'sms-message-1');
+    const duplicate = await claimPaidBookingSms('REF-SMS-1');
+    assert.equal(duplicate.status, 'sent');
+    assert.equal(db.values.get('booking:paid-sms:REF-SMS-1').messageId, 'sms-message-1');
+});
+
 test('all online monthly package terms validate without requiring a payment', async (t) => {
     const vehicles = ['Sedan / Hatchback', 'SUV / Bakkie', 'Minibus / Van'];
     const packages = [
@@ -754,10 +794,32 @@ test('manager activity receives on-site monthly payment status and its script pa
         id: 'request1', reference: 'REF1', status: 'confirmed',
         booking: { purchaseType: 'monthly', requestedPaymentMethod: 'onsite' },
     });
-    db.values.set('booking:REF1', { paymentMethod: 'onsite', status: 'confirmed_unpaid' });
-    assert.equal((await listBookingRequests())[0].onsitePaymentStatus, 'confirmed_unpaid');
-    db.values.set('booking:REF1', { paymentMethod: 'onsite', status: 'paid' });
-    assert.equal((await listBookingRequests())[0].onsitePaymentStatus, 'paid');
+    db.values.set('booking:REF1', { reference: 'REF1', paymentMethod: 'onsite', status: 'confirmed_unpaid' });
+    let request = (await listBookingRequests())[0];
+    assert.equal(request.onsitePaymentStatus, 'confirmed_unpaid');
+    assert.deepEqual(request.activityPayment, { status: 'unpaid' });
+    db.values.set('booking:REF1', { reference: 'REF1', paymentMethod: 'onsite', status: 'paid', amountCents: 37500 });
+    request = (await listBookingRequests())[0];
+    assert.equal(request.onsitePaymentStatus, 'paid');
+    assert.deepEqual(request.activityPayment, { status: 'paid', amountCents: 37500 });
+
+    db.values.set('booking:request:request2', {
+        id: 'request2', reference: 'REF2', checkoutId: 'checkout2', status: 'confirmed',
+        booking: { purchaseType: 'single', requestedPaymentMethod: 'online' },
+    });
+    db.lists.set('booking:requests:index', ['request1', 'request2']);
+    db.values.set('booking:checkout2', { reference: 'REF2', paymentMethod: 'online', status: 'paid', amountCents: 24500 });
+    request = (await listBookingRequests()).find((item) => item.id === 'request2');
+    assert.deepEqual(request.activityPayment, { status: 'paid', amountCents: 24500 });
+
+    db.values.set('booking:request:request3', {
+        id: 'request3', reference: 'REF3', status: 'confirmed',
+        booking: { bookingType: 'monthly-entitlement', requestedPaymentMethod: 'monthly' },
+    });
+    db.values.set('booking:REF3', { reference: 'REF3', paymentMethod: 'monthly-entitlement', status: 'paid', amountCents: 0 });
+    db.lists.set('booking:requests:index', ['request1', 'request2', 'request3']);
+    request = (await listBookingRequests()).find((item) => item.id === 'request3');
+    assert.deepEqual(request.activityPayment, { status: 'covered' });
 
     const res = response();
     await promoManagerHandler({ method: 'GET', headers: { accept: 'text/html' } }, res);
@@ -835,6 +897,7 @@ test('manager booking details show only the requested fields in order', async ()
         'Booking reference',
         'Purchase type',
         'Payment method',
+        'Amount paid',
         'Location',
         'Contact mobile',
         'Customer email',
@@ -844,6 +907,7 @@ test('manager booking details show only the requested fields in order', async ()
     ]);
     assert.ok(html.includes('<dt>Location</dt><dd>37 Adamastor Road</dd>'));
     assert.ok(html.includes('<dt>Payment method</dt><dd>onsite</dd>'));
+    assert.ok(html.includes('<dt>Amount paid</dt><dd>Payment unverified</dd>'));
     assert.ok(html.includes('<dt>Vehicle make and model</dt><dd>Renault Kiger</dd>'));
     assert.ok(html.includes('<dt>Customer Vehicle</dt><dd>SUV / Bakkie</dd>'));
     assert.equal(labels.filter((label) => label === 'Booking reference').length, 1);
@@ -858,10 +922,13 @@ test('manager labels monthly contracts from recorded terms and never defaults mi
     const context = vm.createContext({
         escapeHtml: (value) => String(value ?? ''),
         requestDisplayValue: (value) => String(value ?? '—'),
+        formatZar: (cents) => 'R' + (Number(cents) / 100).toFixed(2),
         whatsAppButton: () => '',
         binIcon: '',
     });
     vm.runInContext(`${script.slice(labelStart, labelEnd)}\nthis.purchaseTypeLabel = purchaseTypeLabel;`, context);
+    assert.equal(context.latestContractPaidAmount({ paymentHistory: [{ amountCents: 32400 }] }), 'R324.00');
+    assert.equal(context.latestContractPaidAmount({ paymentHistory: [] }), 'Not recorded');
     assert.equal(context.purchaseTypeLabel({ packageId: 'private-standard', contractOption: '1-months' }), 'Private: Standard - 1 month');
     assert.equal(context.purchaseTypeLabel({ packageId: 'private-standard', contractOption: '3-months' }), 'Private: Standard - 3 months');
     assert.equal(context.purchaseTypeLabel({ packageId: 'business-standard', contractOption: '6-months' }), 'Business: Standard - 6 months');
@@ -884,6 +951,7 @@ test('manager labels monthly contracts from recorded terms and never defaults mi
         },
     });
     assert.match(html, /Private: Standard - 3 months/);
+    assert.match(html, /Amount paid: Payment unverified/);
 });
 
 test('manager deactivation and permanent deletion require an explicit yes', async () => {
