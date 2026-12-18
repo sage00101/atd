@@ -196,8 +196,6 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
 /* ---------- forms ---------- */
 .manager-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 16px;padding:22px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(180deg,#fff,#fbfcfb)}
 .field-full{grid-column:1/-1}
-.manager-form .contract-amount-field{grid-column:1/-1;min-width:0;white-space:nowrap}
-.manager-form .contract-amount-field .manager-input{display:block;width:100%;min-width:0}
 .monthly-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;margin:22px 0 14px}
 .monthly-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,370px),1fr));gap:16px}
 .booking-requests-toolbar{display:flex;align-items:end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:18px 0}
@@ -247,7 +245,8 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
 .usage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,96px),1fr));gap:8px;margin-top:14px}
 .usage-cell{min-width:0;padding:11px 8px;border:1px solid var(--line);border-radius:11px;background:#f5f8f5;text-align:center}
 .usage-cell strong{display:block;font-size:clamp(15px,2vw,20px);font-weight:750;color:var(--ink);letter-spacing:-.02em;overflow-wrap:anywhere}
-.usage-cell.amount-cell strong{font-size:clamp(14px,1.7vw,19px);font-variant-numeric:tabular-nums}
+.usage-cell.amount-cell{grid-column:span 2}
+.usage-cell.amount-cell strong{font-size:clamp(14px,1.7vw,19px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow-wrap:normal}
 .usage-cell span{display:block;margin-top:4px;color:var(--muted);font-size:10px;line-height:1.35}
 .entitlement-actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:16px}
 .entitlement-actions button{flex:1 1 auto;padding:9px 11px;border:1px solid var(--line-2);border-radius:9px;background:rgba(255,255,255,.04);color:var(--ink-2);font-size:11.5px;font-weight:700;transition:background .15s,border-color .15s,color .15s}
@@ -442,7 +441,7 @@ button:disabled{opacity:.5;cursor:not-allowed;transform:none!important;filter:no
     </div>
     <label class="field-label">Active from<input class="manager-input" name="validFrom" type="date" required></label>
     <label class="field-label">Active until <span class="optional">(auto-filled from contract; adjust if needed)</span><input class="manager-input" name="validUntil" type="date"></label>
-    <label class="field-label contract-amount-field">Contract amount paid (R) <span class="optional">(optional)</span><input class="manager-input" name="contractAmountPaid" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Leave blank if unknown"></label>
+    <label class="field-label field-full">Contract amount paid (R) <span class="optional">(optional)</span><input class="manager-input" name="contractAmountPaid" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Leave blank if unknown"></label>
     <p class="hint field-full">Optional display value only. Enter or update it when the paid contract amount is known; this does not add or change a payment record.</p>
     <div class="field-full manager-form-actions">
       <button id="monthlySubmit" type="submit">Save client</button>
